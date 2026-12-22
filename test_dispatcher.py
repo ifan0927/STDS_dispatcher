@@ -316,6 +316,34 @@ class Flow(unittest.TestCase):
         self.approve(n, "fix", state="CHANGES_REQUESTED")
         self.assertEqual(self.tick(), waiting["id"])
 
+    def test_before_decision_frees_its_prerequisite_despite_the_hold(self):
+        parent = self.start(101)
+        self.ask(parent)
+        self.g.add(105)
+        self.assertIsNone(self.tick())
+        self.decide(parent, "before", 105)
+        child = self.s["runs"][self.tick()]
+        self.assertEqual((child["issue"], parent["phase"]), (105, "deps"))
+
+    def test_blocked_question_keeps_the_checkout_from_waiting_work(self):
+        waiting = self.start(101, "原型走查")
+        n = self.pr(waiting, "prototype")
+        asking = self.start(102)
+        self.git.clean = False
+        self.ask(asking)
+        self.assertTrue(asking["blocking"])
+        self.approve(n, "fix", state="CHANGES_REQUESTED")
+        self.assertEqual(self.tick(), asking["id"])
+        self.assertFalse(self.a.resumed)
+
+    def test_preview_is_not_held_by_an_open_question(self):
+        waiting = self.start(101, "原型走查")
+        self.pr(waiting, "prototype")
+        self.ask(self.start(102))
+        self.d.preview_request(waiting["id"])
+        self.tick()
+        self.preview.start.assert_called_once()
+
     def test_cap_two_ci_and_review(self):
         first = self.start(101)
         self.pr(first)
