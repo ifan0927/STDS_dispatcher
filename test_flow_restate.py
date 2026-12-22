@@ -4,216 +4,18 @@ Set RESTATE_SERVER or put restate-server on PATH. Item 12 needs the real hosts a
 """
 
 import json
-import time
 import unittest
 
 import flowsim
 from flow import spec
-from target import APP, BOT, OWNER
-
-DEPS = "## 目標\n\n做 {n}。\n\n## 驗收條件\n\n- [ ] 可用\n\n## 參考\n\n舊說明。\n\n## 相依\n\n{deps}\n\n## 等級\n\n{level}\n"
-HARD = "hard（domain）。backend/\n\n## 規則編號\n\nLEASE-001"
-TWO = {"clarity": 2, "change": 2, "breadth": 1}
+from flowcase import HARD, TWO, Acceptance
+from target import APP, OWNER
 
 
 @unittest.skipUnless(flowsim.SERVER, "restate-server not found")
-class Acceptance(unittest.TestCase):
-    def setUp(self):
-        self.s = flowsim.Stack()
-        self.w = self.s.world
-        self.addCleanup(self.finish)
-
-    def finish(self):
-        self.s.close()
-
-    # The outside world
-
-    def issue(self, n, *deps, title=None, level="standard。", state="open"):
-        with self.w.open() as w:
-            w["issues"][str(n)] = {
-                "number": n, "title": title or f"單 {n}", "author": OWNER, "state": state, "labels": [],
-                "body": DEPS.format(n=n, deps="\n".join(deps), level=level), "comments": [], "edits": [],
-            }  # fmt: skip
-
-    def batch(self, *members, number=900):
-        body = f"<!-- stds:batch v=2 count={len(members)} -->\n" + "\n".join(
-            f"{i}. #{n}" for i, n in enumerate(members, 1)
-        )
-        with self.w.open() as w:
-            w["issues"][str(number)] = {
-                "number": number, "title": "批次", "author": OWNER, "state": "open", "labels": [],
-                "body": body, "edits": [], "comments": (w["issues"].get(str(number)) or {"comments": []})["comments"],
-            }  # fmt: skip
-
-    def script(self, n, **vendors):
-        with self.w.open() as w:
-            w["scores"][str(n)] = vendors
-
-    def both(self, n, **answer):
-        self.script(n, claude=[answer], codex=[answer])
-
-    def go(self):
-        self.s.request("control", {"op": "unpause"})
-
-    def status(self, n=None):
-        s = self.s.request("status")
-        return (
-            s
-            if n is None
-            else next((i for i in s["issues"] if i["issue"] == n), {"state": None, "reason": None})
-        )
-
-    def wait(self, n, state, limit=30):
-        try:
-            self.s.until(lambda: self.status(n)["state"] == state, limit)
-        except AssertionError:
-            self.fail(f"#{n} never reached {state}: {json.dumps(self.status(), ensure_ascii=False, indent=1)}\n"
-                      + (self.s.folder / "app.log").read_text()[-3000:])  # fmt: skip
-
-    def settle(self, seconds=2.5):
-        time.sleep(seconds)
-
-    def started(self, n):
-        return self.w.read()["log"].count(f"start {n}")
-
-    def log(self, text):
-        return [x for x in self.w.read()["log"] if text in x]
-
-    def mails(self, text=""):
-        return [m for m in self.w.read()["mails"] if text in m["subject"] + m["text"]]
-
-    def body(self, n):
-        return self.w.read()["issues"][str(n)]["body"]
-
-    # The coordinator agent
-
-    def running(self, n):
-        self.wait(n, "實作中")
-        try:
-            self.s.until(lambda: self._run(n))
-        except AssertionError:
-            self.fail(f"#{n} has no session: {self.describe()}")
-        return self._run(n)
-
-    def describe(self):
-        dump = json.dumps(self.s.request("dump"), ensure_ascii=False)
-        return "\n".join(
-            [dump, str(self.w.read()["log"]), (self.s.folder / "app.log").read_text()[-4000:]]
-        )
-
-    def _run(self, n):
-        with self.s.agent() as a:
-            rows = [r for r in a.s["runs"].values() if r["issue"] == n and r["phase"] == "running"]
-        return rows[-1] if rows else None
-
-    def commit(self, r, files=(), body="說明", n=None):
-        """Push a commit and open or update the draft PR."""
-        with self.w.open() as w:
-            w["serial"] += 1
-            sha = f"{w['serial']:040x}"
-            w["branches"][r["branch"]] = sha
-            number = n or r["pr"] or w["serial"]
-            p = w["prs"].setdefault(str(number), {
-                "number": number, "state": "open", "draft": True, "by": None, "branch": r["branch"], "author": BOT,
-                "linked": [r["issue"]], "reviews": [], "checks": {}, "files": [], "body": body,
-            })  # fmt: skip
-            p.update(sha=sha, body=body)
-            p["files"] = [
-                {"filename": f, "status": "modified", "changes": 1, "patch": t} for f, t in files
-            ]
-            w["sessions"][f"rev{w['serial']}"] = {
-                "run": r["id"], "issue": r["issue"], "busy": False, "reviewer": True,
-                "labels": {"paseo.parent-agent-id": r["agent"]},
-            }  # fmt: skip
-            return number, f"rev{w['serial']}"
-
-    def stop(self, n):
-        with self.w.open() as w:
-            for x in w["sessions"].values():
-                if x["issue"] == n:
-                    x["busy"] = False
-
-    def deliver(self, n, findings=(), files=(), body="說明"):
-        r = self.running(n)
-        pr, reviewer = self.commit(r, files, body)
-        with self.s.agent() as a:
-            a.report(r["id"], "pr", pr=pr, findings=list(findings), reviewer=reviewer)
-        self.stop(n)
-        return pr
-
-    def checkpoint(self, n, gate):
-        r = self.running(n)
-        pr, _ = self.commit(r)
-        with self.s.agent() as a:
-            a.report(r["id"], "checkpoint", pr=pr, gate=gate, findings=[])
-        self.stop(n)
-        return pr
-
-    def question(self, n):
-        r = self.running(n)
-        with self.w.open() as w:
-            head = w["branches"][r["branch"]]
-        data = dict(issue=n, run=r["id"], revision=head, kind="decision",
-                    question="同名怎麼比", evidence="LEASE-001", impact="驗收", suggested="不分大小寫")  # fmt: skip
-        with self.s.agent() as a:
-            a.report(r["id"], "ask", data=data)
-        self.stop(n)
-
-    # The owner and CI
-
-    def green(self, pr):
-        with self.w.open() as w:
-            p = w["prs"][str(pr)]
-            p["checks"][p["sha"]] = {"status": "green", "failed": [], "key": ""}
-
-    def red(self, pr):
-        with self.w.open() as w:
-            p = w["prs"][str(pr)]
-            p["checks"][p["sha"]] = {"status": "failed", "failed": ["快段"], "key": p["sha"]}
-
-    def review(self, pr, state, body=""):
-        with self.w.open() as w:
-            w["serial"] += 1
-            p = w["prs"][str(pr)]
-            p["reviews"].append({"id": w["serial"], "author": OWNER, "sha": p["sha"], "state": state, "body": body,
-                                 "submitted": int(time.time()) + 1, "edited": False})  # fmt: skip
-
-    def merge(self, pr, close=True):
-        with self.w.open() as w:
-            p = w["prs"][str(pr)]
-            p.update(state="merged", by=OWNER, draft=False)
-            if close:
-                for n in p["linked"]:
-                    w["issues"][str(n)].update(state="closed", closed_by=pr)
-
-    def approve(self, pr, n):
-        self.green(pr)
-        self.wait(n, "等 Ifan")
-        self.review(pr, "APPROVED")
-        self.merge(pr)
-        self.wait(n, "已結案")
-
-    def comments(self, n, author=APP):
-        return [c["body"] for c in self.w.read()["issues"][str(n)]["comments"] if c["author"] == author]
-
-    def ticket(self, n):
-        self.s.until(lambda: any("stds:question" in c for c in self.comments(n)))
-        text = [c for c in self.comments(n) if "stds:question" in c][-1]
-        return text.split("ticket=")[1][:10], [
-            k for k in text.split("keys=")[1].split(" ")[0].split(",") if k != "-"
-        ]
-
-    def decide(self, n, ticket, result="continue", release=(), author=OWNER):
-        tail = f" release={','.join(release)}" if release else ""
-        with self.w.open() as w:
-            w["serial"] += 1
-            w["issues"][str(n)]["comments"].append({
-                "id": w["serial"], "author": author, "created": int(time.time()) + 1, "edited": False,
-                "body": f"<!-- stds:decision ticket={ticket} result={result}{tail} -->\n照建議處理。",
-            })  # fmt: skip
-
-
 class Flow(Acceptance):
+    driver = flowsim.Stack
+
     FINDING = {
         "ref": "docs/deferred.md#D-044",
         "targets": [100],
@@ -322,6 +124,7 @@ class Flow(Acceptance):
         self.wait(99, "已結案")
         self.assertTrue([x for x in self.w.read()["asked"] if x[0] == "99"])
         # #127 is unrelated and may take the checkout first.
+        self.s.until(lambda: self.started(100) or self.started(127))
         if not self.started(100):
             self.deliver(127)
         self.running(100)
@@ -369,7 +172,7 @@ class Flow(Acceptance):
         self.wait(99, "等 Ifan")
         # A commit from outside the session sends it back to its coordinator.
         self.commit(r, n=pr)
-        self.s.until(lambda: self.log("resume 99 The PR branch changed"))
+        self.s.until(lambda: self.log("resume 99 The PR changed"))
 
     def test_06_one_model_fails_or_runs_out_of_quota(self):
         self.issue(99)
@@ -501,7 +304,7 @@ class Flow(Acceptance):
     def test_11_state_lost_then_rebuilt_from_github(self):
         import shutil
 
-        from flow import recover, service
+        from flow import service
 
         self.issue(97)
         self.issue(98)
@@ -527,13 +330,13 @@ class Flow(Acceptance):
             "/deployments",
             {"uri": f"http://127.0.0.1:{self.s.port}", "force": True},
         )
-        order, report = recover.rebuild(flowsim.SimEnv(self.s.folder).hub, int(time.time()))
+        order, report = self.recover()
         self.s.request("control", order)
         self.assertEqual(service.KEY, "STDS")
         self.wait(97, "已結案")
         self.wait(98, "等 Ifan")
         self.wait(99, "等 Ifan")
-        self.assertEqual(len(report), 2)
+        self.assertEqual(len(report), 3)
         self.assertTrue(self.status()["paused"])
         self.stop(99)
         self.go()
@@ -574,7 +377,7 @@ class Flow(Acceptance):
         self.wait(99, "等 CI")
         self.red(pr)
         self.wait(99, "等 Ifan")
-        self.assertTrue(self.mails("CI 修不好"))
+        self.s.until(lambda: self.mails("CI 修不好"))
 
     def test_15_question_for_the_owner_continues_by_itself(self):
         self.issue(99)
@@ -624,15 +427,23 @@ class Flow(Acceptance):
         self.settle()
         self.assertEqual(self.w.read()["log"], before)
         self.s.kill(self.s.server)
-        # Restored for real: paused, and the newer hold comes from GitHub.
+        # The live service never continues an old copy. It starts empty and takes the facts from GitHub.
+        shutil.rmtree(live)
         self.s.start_server()
+        from flow.ctl import http_json
+
+        uri = f"http://127.0.0.1:{self.s.port}"
+        http_json(self.s.sock("admin"), "POST", "/deployments", {"uri": uri, "force": True})
+        order, _ = self.recover()
+        self.s.request("control", order)
         self.wait(99, "已結案")
         self.assertTrue(self.status()["paused"])
         self.stop(100)
         self.go()
         self.settle()
         self.assertEqual((self.started(99), self.started(100)), (1, 1))
-        self.assertEqual(self.status(100)["state"], "等相依")
+        self.assertEqual(self.status(100)["state"], "等 Ifan")
+        self.assertEqual(len(spec.holds(self.body(100))), 1)
 
     def test_12a_only_our_restate_may_call_the_service(self):
         import urllib.error
@@ -656,7 +467,7 @@ class Flow(Acceptance):
             w["down"] = ["mail"]
         self.question(99)
         self.wait(99, "等 Ifan")
-        self.s.until(lambda: "mail" in self.status()["faults"])
+        self.s.until(lambda: any(k.startswith("mail") for k in self.status()["faults"]))
         self.assertTrue(self.w.read()["issues"]["99"]["assigned"])
         with self.w.open() as w:
             w["down"] = []
@@ -798,8 +609,6 @@ class Flow(Acceptance):
         self.assertEqual(len(dump["project"]["weekly"]), 1)
         self.assertFalse(self.mails())
 
-
-del Acceptance
 
 if __name__ == "__main__":
     unittest.main()

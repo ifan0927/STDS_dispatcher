@@ -26,6 +26,13 @@ SERVER = os.environ.get("RESTATE_SERVER") or shutil.which("restate-server")
 RULE = "# 租賃規則\n\nLEASE-001 設施名稱在同一份清單內不可重複。\n名稱比對不分大小寫，儲存時保留輸入的寫法。\n"
 
 
+SKEW = [0]  # the in-process driver moves time forward instead of waiting
+
+
+def clock():
+    return time.time() + SKEW[0]
+
+
 class World:
     def __init__(self, path):
         self.path = Path(path)
@@ -105,7 +112,14 @@ class SimGitHub:
         return i["state"] == "closed" and bool(by) and expected in (None, by)
 
     def comments(self, n):
-        return json.loads(json.dumps(self.world.read()["issues"][str(n)]["comments"]))
+        with self.world.open() as w:
+            if str(n) not in w["issues"]:
+                raise RuntimeError("Missing or unexpected issue")
+            hide = w.get("hide") or {"id": 0, "reads": 0}
+            hide["reads"] -= 1
+            return [
+                c for c in w["issues"][str(n)]["comments"] if c["id"] != hide["id"] or hide["reads"] < 0
+            ]
 
     def _issue_query(self, n, query):
         i = self.world.read()["issues"][str(n)]
@@ -158,13 +172,28 @@ class SimGitHub:
                 "id": w["serial"],
                 "body": payload["body"],
                 "author": self.actor,
-                "created": int(time.time()),
+                "created": int(clock()),
                 "edited": False,
             }
             w["issues"][n]["comments"].append(row)
             w["log"].append(f"comment {n} {payload['body'].splitlines()[0]}")
         crash(self.world.path, "comment")
+        with self.world.open() as w:
+            lost = w.pop("lose_receipt", None)
+            if lost is not None:
+                w["hide"] = {"id": row["id"], "reads": lost}
+        if lost is not None:
+            raise RuntimeError("simulated lost receipt")
         return row
+
+    def delete(self, path, payload=None):
+        _, kind, n = path.split("/")
+        assert kind == "comments"
+        with self.world.open() as w:
+            for i in w["issues"].values():
+                i["comments"] = [
+                    c for c in i["comments"] if c["id"] != int(n) or c["author"] != self.actor
+                ]
 
     def patch(self, path, payload):
         parts = path.split("/")
@@ -192,6 +221,7 @@ class SimGitHub:
             return {
                 "title": "PR",
                 "body": p["body"],
+                "head": {"sha": p["sha"]},
                 "state": "open" if p["state"] == "open" else "closed",
             }
         if path.startswith("contents/"):
@@ -215,7 +245,7 @@ class SimGitHub:
 def stamp(at=None):
     from datetime import UTC, datetime
 
-    return datetime.fromtimestamp(at or time.time() + 1, UTC).isoformat()
+    return datetime.fromtimestamp(at or clock() + 1, UTC).isoformat()
 
 
 class SimGit:
@@ -256,7 +286,11 @@ class SimPaseo:
         self.world = world
 
     def _agents(self):
-        return {k: {"labels": s["labels"]} for k, s in self.world.read()["sessions"].items()}
+        return {
+            k: {"labels": s["labels"], "status": "running" if s["busy"] else "idle",
+                "provider": s.get("provider", "claude/x"), "createdAt": s.get("created", "0")}
+            for k, s in self.world.read()["sessions"].items()
+        }  # fmt: skip
 
     def find(self, run):
         return [
@@ -317,14 +351,20 @@ def host(folder):
     @contextlib.contextmanager
     def agent():
         with locked(Path(folder, "agent"), blank=blank) as (s, save):
-            yield Agent(s, save, SimGitHub(world, BOT), SimGit(world), SimPaseo(world), SimPreview(world))
+            yield Agent(
+                s, save, SimGitHub(world, BOT), SimGit(world), SimPaseo(world), SimPreview(world), int(clock())
+            )  # fmt: skip
 
     def call(op, data):
-        if "ssh" in world.read()["down"]:
+        down = world.read()["down"]
+        if "ssh" in down or f"ssh-{op}" in down:
             raise RuntimeError("simulated outage: ssh")
         with agent() as a:
             try:
-                return json.loads(json.dumps(remote(a, op, data)))
+                got = json.loads(json.dumps(remote(a, op, data)))
+                if f"ssh-{op}-receipt" in down:
+                    raise RuntimeError("simulated lost receipt")
+                return got
             except (ValueError, KeyError, TypeError, OSError, AssertionError) as exc:
                 raise RuntimeError(f"實作機 {op}：{exc}") from None
 
@@ -351,12 +391,15 @@ class SimEnv:
     legacy = True
 
     def __init__(self, folder):
-        from flow import rules
+        from flow import hub, rules
         from flow.hub import Hub
 
         rules.IDLE_GRACE = 2
         rules.MERGE_GRACE = 3
         rules.QUOTA_RETRY = 2
+        rules.CALL_LIMIT = 2
+        rules.OFFLINE = 30
+        hub.RECHECKS, hub.RECHECK_WAIT = 2, 0.01
         world = self.world = World(Path(folder, "world.json"))
         _, call = host(folder)
 
@@ -406,6 +449,89 @@ def serve(folder, port, identity):
     asyncio.run(run(service.app(identity), c))
 
 
+class Local:
+    """The same service handlers in this process, with a clock that jumps. No Restate, so no recovery."""
+
+    def __init__(self):
+        from flow import service
+
+        SKEW[0] = 0
+        self.folder = Path(tempfile.mkdtemp(prefix="flow-", dir="/tmp"))
+        self.world = World(self.folder / "world.json")
+        self.world.path.write_text(json.dumps(World.blank()))
+        self.agent, self.call = host(self.folder)
+        self.service, self.env = service, SimEnv(self.folder)
+        self.state, self.queue, self.ran = {}, [], set()
+
+    def close(self, keep=False):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def request(self, handler, payload=None):
+        self.service.env = self.env
+        args = [] if payload is None else [payload]
+        return asyncio.run(getattr(self.service, handler)(Context(self), *args))
+
+    def step(self):
+        """Run what is due. With nothing due, move the clock to the next message."""
+        self.service.env = self.env
+        if not self.queue:
+            return False
+        self.queue.sort(key=lambda x: x[0])
+        due, handler, arg = self.queue.pop(0)
+        SKEW[0] = max(SKEW[0], due - time.time())
+        asyncio.run(handler(Context(self), arg))
+        return True
+
+    def until(self, test, limit=30):
+        for _ in range(int(limit * 12)):
+            if test():
+                return True
+            self.step()
+        raise AssertionError("the expected state was not reached")
+
+
+class Context:
+    def __init__(self, local):
+        self.x = local
+
+    def key(self):
+        return "STDS"
+
+    async def get(self, name, type_hint=None):
+        return json.loads(self.x.state[name]) if name in self.x.state else None
+
+    def set(self, name, value):
+        self.x.state[name] = json.dumps(value)
+
+    def clear(self, name):
+        self.x.state.pop(name, None)
+
+    async def state_keys(self):
+        return list(self.x.state)
+
+    async def time(self):
+        return clock()
+
+    async def run_typed(self, name, action, options):
+        from restate import TerminalError
+
+        for left in reversed(range(options.max_attempts or 1)):
+            try:
+                return json.loads(json.dumps(await action()))
+            except Exception as exc:
+                if not left:
+                    raise TerminalError(f"{type(exc).__name__}: {exc}") from None
+
+    def object_send(self, handler, key, arg, send_delay=None):
+        due = clock() + (send_delay.total_seconds() if send_delay else 0)
+        self.x.queue.append((due, handler, json.loads(json.dumps(arg))))
+
+    def workflow_send(self, handler, key, arg, send_delay=None):
+        if (handler, key) not in self.x.ran:
+            self.x.ran.add((handler, key))
+            self.object_send(handler, key, arg, send_delay)
+
+
 class Stack:
     """A real Restate server and the real service process in a private folder."""
 
@@ -435,11 +561,11 @@ class Stack:
         http_json(self.sock("admin"), "POST", "/deployments", {"uri": f"http://127.0.0.1:{port}"})
 
     def sock(self, name):
-        return str(self.folder / "r" / "n1" / f"{name}.sock")
+        return str(self.folder / "r" / "stds" / f"{name}.sock")
 
     def start_server(self, signed=True):
         env = {
-            **os.environ, "RESTATE_LISTEN_MODE": "unix", "RESTATE_NODE_NAME": "n1", "RESTATE_BASE_DIR": str(self.folder / "r"),
+            **os.environ, "RESTATE_LISTEN_MODE": "unix", "RESTATE_NODE_NAME": "stds", "RESTATE_CLUSTER_NAME": "stds-flow", "RESTATE_BASE_DIR": str(self.folder / "r"),
             "RESTATE_DEFAULT_NUM_PARTITIONS": "1", "RESTATE_ROCKSDB_TOTAL_MEMORY_SIZE": "128 MiB", "RESTATE_DISABLE_TELEMETRY": "true", "RESTATE_WORKER__INVOKER__REQUEST_IDENTITY_PRIVATE_KEY_PEM_FILE": str(self.key),
         }  # fmt: skip
         if not signed:

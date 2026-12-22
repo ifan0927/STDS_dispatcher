@@ -75,6 +75,8 @@ class HostTests(unittest.TestCase):
         return self.git("rev-parse", "HEAD")
 
     def call(self, op, **data):
+        if op in ("start", "resume"):
+            data = {"until": 9e9, **data}
         with locked(self.root / "state", blank=blank) as (s, save):
             return remote(Agent(s, save, self.gh, Checkout(self.c), Paseo(self.c), Mock()), op, data)
 

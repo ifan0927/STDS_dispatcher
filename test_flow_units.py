@@ -64,7 +64,7 @@ class Formats(unittest.TestCase):
                 APP,
             )
 
-        self.assertEqual(said(), [{"id": 6, "result": "continue", "release": ["K1"]}])
+        self.assertEqual(said(), [{"id": 6, "result": "continue", "release": ["K1"], "text": "好"}])
         self.assertEqual(said(release="K9")[0]["release"], [])
         for no in (
             said(author=APP),
@@ -136,19 +136,51 @@ class Impact(unittest.TestCase):
             self.assertEqual((r["total"], r["notify"]), (0, True), extra)
 
     def test_program_rules(self):
-        def rules_for(patch_text, **event):
-            files = [{"path": "backend/migrations/1_a.sql", "patch": patch_text}]
-            return impact.program_rules(
-                {"n": 99, "type": "pr", **event}, files, material()["issues"], self.c
-            )
+        def rules_for(**event):
+            return impact.program_rules({"n": 99, "type": "pr", **event}, material()["issues"])
 
-        up = "@@ -0,0 +1 @@\n+-- +goose Up\n+CREATE TABLE a (id int);\n+-- +goose Down\n+DROP TABLE a;"
-        self.assertEqual(rules_for(up), [])
-        self.assertTrue(rules_for(up.replace("CREATE TABLE a (id int)", "DROP TABLE b")))
-        self.assertTrue(rules_for(up.replace("CREATE TABLE a (id int)", "DELETE FROM b")))
         found = {"ref": "x", "targets": [100], "sections": ["驗收條件"], "kind": "decision"}
-        self.assertEqual(rules_for(up, findings=[found]), ["發現要改 #100 的驗收條件"])
-        self.assertTrue(rules_for(up, findings=[{**found, "sections": [], "targets": [98]}]))
+        self.assertEqual(rules_for(), [])
+        self.assertEqual(rules_for(findings=[found]), ["發現要改 #100 的驗收條件"])
+        self.assertTrue(rules_for(findings=[{**found, "sections": [], "targets": [98]}]))
+
+    def test_r04_data_operations_are_found_and_must_be_judged(self):
+        def operations(up):
+            text = "@@ -0,0 +1 @@\n+-- +goose Up\n" + up + "\n+-- +goose Down\n+DROP TABLE a;"
+            return impact.operations([{"path": "backend/migrations/1_a.sql", "patch": text}])
+
+        self.assertEqual(operations("+CREATE TABLE a (id int); -- drop table x"), {})
+        for up in (
+            "+DELETE FROM b;",
+            "+DELETE\n+  FROM b;",
+            "+drop\n+table b;",
+            "+UPDATE b\n+SET c = 1;",
+        ):
+            self.assertEqual(len(operations(up)), 1, up)
+        data = material()
+        place = next(iter(operations("+DELETE FROM b;")))
+        data["sensitive_files"] = [place]
+        for verdict, stops in (("approved", False), ("extra", True)):
+            answer_ = answer(data, paths=[{"path": place, "verdict": verdict}])
+            sheets = {v: impact.check_sheet(answer_, data) for v in impact.VENDORS}
+            r = impact.combine(sheets, data, [], self.c)
+            self.assertEqual((r["notify"], r["own"]), (stops, stops))
+
+    def test_s13_two_verdicts_for_one_file_are_no_verdict(self):
+        data = material()
+        data["sensitive_files"] = ["p.go"]
+        both = [{"path": "p.go", "verdict": v} for v in ("extra", "approved")]
+        with self.assertRaises(ValueError):
+            impact.check_sheet(answer(data, paths=both), data)
+
+    def test_r11_nothing_that_looks_secret_is_published(self):
+        text = "\n".join(public(x) for x in ["結論", "硬規則  password=placeholder123", "@someone"])
+        self.assertNotIn("placeholder123", text)
+        self.assertIn("結論", text)
+        ops = impact.operations(
+            [{"path": "migrations/1.sql", "patch": "+DELETE FROM t WHERE k='placeholder123';"}]
+        )
+        self.assertNotIn("placeholder123", json.dumps(ops))
 
     def test_sheets_without_real_evidence_are_rejected(self):
         data = material()
@@ -216,7 +248,7 @@ class Host(unittest.TestCase):
         self.key = "a" * 16
 
     def start(self):
-        return self.call("start", {"issue": 99, "run": self.key, "required": None})
+        return self.call("start", {"issue": 99, "run": self.key, "required": None, "until": 9e9})
 
     def idle(self):
         with self.w.open() as w:
@@ -227,9 +259,11 @@ class Host(unittest.TestCase):
         first = self.start()
         self.assertEqual(self.start(), first)
         self.assertEqual(self.w.read()["log"].count("start 99"), 1)
-        self.assertIn("refused", self.call("start", {"issue": 100, "run": "b" * 16, "required": None}))
+        self.assertIn(
+            "refused", self.call("start", {"issue": 100, "run": "b" * 16, "required": None, "until": 9e9})
+        )
         with self.assertRaises(RuntimeError):
-            self.call("start", {"issue": 100, "run": self.key, "required": None})
+            self.call("start", {"issue": 100, "run": self.key, "required": None, "until": 9e9})
 
     def test_only_fixed_operations_and_fields(self):
         for op, data in (
@@ -246,20 +280,23 @@ class Host(unittest.TestCase):
         for bad in ({"kind": "say anything"}, {"kind": "ci", "pr": 1, "jobs": "x`rm`"}, {"kind": "decision", "comment": "1; ls"},
                     {"kind": "missing", "text": "hi"}):  # fmt: skip
             with self.assertRaises(RuntimeError):
-                self.call("resume", {"run": self.key, "turn": 2, **bad})
+                self.call("resume", {"run": self.key, "turn": 2, "until": 9e9, **bad})
         self.assertFalse([x for x in self.w.read()["log"] if "resume" in x])
 
     def test_resume_happens_once_per_turn(self):
         self.start()
-        self.assertIn("refused", self.call("resume", {"run": self.key, "turn": 2, "kind": "missing"}))
+        self.assertIn(
+            "refused", self.call("resume", {"run": self.key, "turn": 2, "kind": "missing", "until": 9e9})
+        )
         self.idle()
         for _ in range(2):
             self.assertEqual(
-                self.call("resume", {"run": self.key, "turn": 2, "kind": "missing"}), {"turn": 2}
+                self.call("resume", {"run": self.key, "turn": 2, "kind": "missing", "until": 9e9}),
+                {"turn": 2},
             )
         self.assertEqual(len([x for x in self.w.read()["log"] if "resume" in x]), 1)
         with self.assertRaises(RuntimeError):
-            self.call("resume", {"run": self.key, "turn": 4, "kind": "missing"})
+            self.call("resume", {"run": self.key, "turn": 4, "kind": "missing", "until": 9e9})
 
     def test_interrupted_message_is_never_repeated(self):
         self.start()
@@ -267,7 +304,9 @@ class Host(unittest.TestCase):
         with self.agent() as a:
             a.s["runs"][self.key].update(phase="sending", turn=2)
             a.save()
-        self.assertIn("unsure", self.call("resume", {"run": self.key, "turn": 2, "kind": "missing"}))
+        self.assertIn(
+            "unsure", self.call("resume", {"run": self.key, "turn": 2, "kind": "missing", "until": 9e9})
+        )
 
     def test_findings_are_required(self):
         for bad in (None, {}, [{"ref": "x"}], [{"ref": "x", "targets": ["100"], "sections": [], "kind": "note"}],
@@ -280,16 +319,51 @@ class Host(unittest.TestCase):
         self.start()
         with self.agent() as a:
             r = a.s["runs"][self.key]
-            a.paseo._agents = Mock(return_value={
-                r["agent"]: {"labels": {}},
-                "imp": {"labels": {"paseo.parent-agent-id": r["agent"]}},
-                "rev": {"labels": {"paseo.parent-agent-id": "imp"}},
-                "other": {"labels": {}},
-            })  # fmt: skip
-            a._reviewed(r, "rev")
-            for bad in ("other", "none", r["agent"]):
-                with self.assertRaises(ValueError):
+            under = {"paseo.parent-agent-id": r["agent"]}
+
+            def session(vendor, at, status="idle", labels=under):
+                return {"provider": vendor + "/m", "createdAt": at, "status": status, "labels": labels}
+
+            sessions = {
+                r["agent"]: session("claude", "0", labels={}),
+                "imp": session("codex", "1"),
+                "rev": session("claude", "2", labels={"paseo.parent-agent-id": "imp"}),
+                "same": session("codex", "1"),
+                "busy": session("claude", "4", "running"),
+                "other": session("claude", "5", labels={}),
+            }
+            a.paseo._agents = Mock(return_value=sessions)
+            self.assertEqual(a._reviewed(r, "rev"), "claude rev")
+            for bad in ("imp", "same", "busy", "other", "none", r["agent"]):
+                with self.assertRaises(ValueError, msg=bad):
                     a._reviewed(r, bad)
+
+    def test_r06_the_first_baseline_is_not_replaced(self):
+        self.start()
+        self.idle()
+        with self.agent() as a:
+            a.s["runs"][self.key].update(phase="reported")
+            a.save()
+        with self.w.open() as w:
+            w["dirty"] = True
+        self.call("inspect", {})
+        with self.agent() as a:
+            first = a.s["runs"][self.key]["frozen"]
+        with self.w.open() as w:
+            w["branches"][w["head"]] = "e" * 40
+        self.call("inspect", {})
+        with self.agent() as a:
+            self.assertEqual(a.s["runs"][self.key]["frozen"], first)
+        got = self.call(
+            "resume", {"run": self.key, "turn": 2, "kind": "decision", "comment": 1, "until": 9e9}
+        )
+        self.assertIn("unsure", got)
+
+    def test_s01_an_expired_call_starts_nothing(self):
+        self.assertIn(
+            "refused", self.call("start", {"issue": 99, "run": self.key, "required": None, "until": 5})
+        )
+        self.assertFalse(self.w.read()["log"])
 
     def test_unfinished_work_is_not_forgotten(self):
         self.start()
@@ -314,6 +388,15 @@ class Transport(unittest.TestCase):
 
         self.assertEqual(_login({"login": "stds-flow", "__typename": "Bot"}), APP)
         self.assertEqual(_login({"login": "stds-flow", "__typename": "User"}), "stds-flow")
+
+    def test_r13_a_taken_over_login_is_another_account(self):
+        import issues
+
+        with patch.dict(issues.IDS, {OWNER: 7}):
+            self.assertEqual(issues._login({"login": OWNER, "databaseId": 7}), OWNER)
+            self.assertEqual(issues._login({"login": OWNER, "id": 7}), OWNER)
+            for other in ({"login": OWNER, "databaseId": 8}, {"login": OWNER}):
+                self.assertNotEqual(issues._login(other), OWNER)
 
     def test_edit_history(self):
         def gh(*edits, total=None, names=()):

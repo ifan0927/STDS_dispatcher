@@ -18,7 +18,7 @@ query($number:Int!, $cursor:String) {
       id number state isDraft createdAt headRefOid headRefName baseRefName
       headRepository { nameWithOwner }
       repository { nameWithOwner }
-      author { __typename login } mergedBy { __typename login } body
+      author { ...Who } mergedBy { ...Who } body
       closingIssuesReferences(first:100,after:$cursor) {
         nodes { number repository { nameWithOwner } }
         pageInfo { hasNextPage endCursor }
@@ -33,7 +33,7 @@ query($number:Int!, $cursor:String) {
       number
       reviews(first:100,after:$cursor) {
         nodes {
-          fullDatabaseId author { __typename login } commit { oid } state body
+          fullDatabaseId author { ...Who } commit { oid } state body
           submittedAt lastEditedAt
         }
         pageInfo { hasNextPage endCursor }

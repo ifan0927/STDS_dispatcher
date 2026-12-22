@@ -13,6 +13,11 @@ import tempfile
 from pathlib import Path
 
 LIMIT = 290
+# A score needs no tool at all. An unknown name fails under --strict-config instead of being ignored.
+TOOLS = (
+    "shell_tool", "unified_exec", "code_mode_host", "view_image", "browser_use", "computer_use", "apps",
+    "plugins", "multi_agent", "image_generation", "hooks",
+)  # fmt: skip
 # Seen on usage or rate limits. Anything else counts as a failed attempt.
 QUOTA = re.compile(
     r"(?i)usage limit|rate.?limit|hit your limit|limit reached|quota|too many requests|\b429\b|out of credits"
@@ -53,8 +58,8 @@ def codex(model, prompt, schema, folder):
     Path(folder, "schema.json").write_text(json.dumps(schema))
     out = Path(folder, "answer.json")
     args = [
-        os.environ.get("CODEX_BIN", "codex"), "exec", "--sandbox", "read-only", "--skip-git-repo-check",
-        "--ephemeral", "--color", "never", "--output-schema", "schema.json", "-o", str(out),
+        os.environ.get("CODEX_BIN", "codex"), "exec", "--strict-config", "--ignore-user-config", "--sandbox", "read-only",
+        "--skip-git-repo-check", *(x for name in TOOLS for x in ("--disable", name)), "--ephemeral", "--color", "never", "--output-schema", "schema.json", "-o", str(out),
     ]  # fmt: skip
     p = run(args + (["--model", model] if model else []) + ["-"], prompt, folder)
     if p.returncode or not out.exists() or not out.read_text().strip():

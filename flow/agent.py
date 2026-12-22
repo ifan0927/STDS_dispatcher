@@ -26,7 +26,7 @@ import protocol
 from checkout import Checkout
 from flow import spec
 from github import GitHub
-from paseo import _PARENT, Paseo
+from paseo import _PARENT, _STOPPED, Paseo
 from preview import Preview
 from state import locked
 from target import BOT
@@ -54,8 +54,8 @@ RESUME = {
     "missing": "Report missing. Report the current state once using the correct Q command. Do not redo work.",
     "errored": "Your last turn ended with an error. Check the current state, continue the unfinished work, "
     "then report using the correct Q command. Do not redo finished work.",
-    "moved": "The PR branch changed outside your session. Check the new commits, repair if needed and "
-    "report Q pr again.",
+    "moved": "The PR changed after your report. Check the new commits, repair if needed and report again at "
+    "the same stage.",
     "respec": "The approved issue #{issue} was updated by the owner. Read it again, adjust the work to the "
     "current text and report at the same stage.",
 }
@@ -181,21 +181,46 @@ class Agent:
                 require(
                     not r["required"] or r["passed"] == r["required"], "Owner checkpoint still required"
                 )
-                self._reviewed(r, d["reviewer"])
+                out["review_session"] = self._reviewed(r, d["reviewer"])
             out["pr"] = r["pr"] = n
         r.update(phase="reported", report=out)
         self.save()
         return {"received": kind, "run": key, "turn": r["turn"]}
 
     def _reviewed(self, r, reviewer):
-        """The cross-vendor review must be a separate session below this coordinator."""
+        """The cross-vendor review: a finished session below this coordinator, by another vendor.
+
+        Paseo lists provider/model and labels every session made with create_agent. It cannot tell which
+        commits were read, so that part stays with the coordinator's rules.
+        """
         agents = self.paseo._agents()
         require(reviewer in agents and reviewer != r["agent"], "Unknown reviewer session")
-        up, seen = reviewer, set()
-        while up and up != r["agent"] and up not in seen:
-            seen.add(up)
-            up = agents.get(up, {}).get("labels", {}).get(_PARENT)
-        require(up == r["agent"], "The reviewer session does not belong to this run")
+
+        def below(key):
+            seen = set()
+            while key and key != r["agent"] and key not in seen:
+                seen.add(key)
+                key = agents.get(key, {}).get("labels", {}).get(_PARENT)
+            return key == r["agent"]
+
+        def vendor(key):
+            return str(agents[key].get("provider") or "").partition("/")[0]
+
+        me = agents[reviewer]
+        require(below(reviewer), "The reviewer session does not belong to this run")
+        require(me.get("status") in _STOPPED, "The review has not finished")
+        others = [
+            k
+            for k in agents
+            if k not in (reviewer, r["agent"])
+            and below(k)
+            and str(agents[k].get("createdAt") or "") < str(me.get("createdAt") or "")
+        ]
+        require(
+            vendor(reviewer) and any(vendor(k) and vendor(k) != vendor(reviewer) for k in others),
+            "The review must come from another vendor than the implementer, in a later session",
+        )
+        return f"{vendor(reviewer)} {reviewer}"
 
     # Operations for the planning host
 
@@ -216,21 +241,27 @@ class Agent:
                 row["lost"] = found != [r["agent"]]
                 row["errored"] = not row["lost"] and quiet and self.paseo.errored(r)
             runs[key] = row
-            if (
-                quiet
-                and snap
-                and r["phase"] == "reported"
-                and snap["branch"] == r["branch"]
-                and not (snap["clean"] and place["pushed"])
-                and r.get("frozen") != snap["fingerprint"]
-            ):
-                r["frozen"] = snap["fingerprint"]
-                self.save()
+            self._baseline(r, snap, place, quiet)
         pv = None
         if self.s["preview"]:
             r = self.s["runs"][self.s["preview"]["run"]]
             pv = {**self.s["preview"], "status": self.preview.status(r)}
         return {"now": self.now, "quiet": quiet, "checkout": place, "runs": runs, "preview": pv}
+
+    def _baseline(self, r, snap, place, quiet):
+        """Remember unfinished work once. Later looks compare with it and never replace it."""
+        if not snap or snap["branch"] != r["branch"]:
+            return
+        idle = (
+            r["phase"] in ("reported", "idle") or r["phase"] == "running" and self.now - r["sent"] >= 60
+        )
+        old = r.get("frozen")
+        if quiet and idle and not old and not (snap["clean"] and place["pushed"]):
+            r["frozen"] = snap["fingerprint"]
+        elif old and (snap["clean"] and place["pushed"] or r["phase"] == "running" and not quiet):
+            r["frozen"] = None  # stored safely, or its own session went back to work
+        if r.get("frozen") != old:
+            self.save()
 
     def collect(self):
         return {"reports": [r["report"] for r in self.s["runs"].values() if r.get("report")]}
@@ -258,7 +289,7 @@ class Agent:
             return "agents are still writing"
         return None
 
-    def start(self, issue, run, required):
+    def start(self, issue, run, required, until):
         require(type(issue) is int and issue > 0 and re.fullmatch("[0-9a-f]{16}", run), "Invalid run")
         require(required in (None, "tests", "prototype"), "Invalid stage")
         r = self.s["runs"].get(run)
@@ -273,6 +304,8 @@ class Agent:
             if r["phase"] == "preparing":
                 return {"unsure": "branch setup interrupted, inspect the checkout"}
             return {k: r[k] for k in ("branch", "base", "agent", "turn")}
+        if self.now > until:
+            return {"refused": "call expired"}
         self.gh.identity()
         why = self._free()
         if why:
@@ -306,7 +339,7 @@ class Agent:
         self.save()
         return {k: r[k] for k in ("branch", "base", "agent", "turn")}
 
-    def resume(self, run, turn, kind, head=None, **values):
+    def resume(self, run, turn, kind, until, head=None, **values):
         r = self.run(run)
         require(kind in RESUME and type(turn) is int, "Unknown resume reason")
         for k, v in values.items():
@@ -317,6 +350,12 @@ class Agent:
             return {"turn": turn}
         require(r["turn"] + 1 == turn, "Turn out of order")
         require(r["agent"], "No session to resume")
+        if self.now > until:
+            return {"refused": "call expired"}
+        if r["report"]:
+            return {"refused": "a report is waiting to be collected"}
+        if r["pr"] and not head:
+            return {"refused": "the PR version is unknown"}
         why = self._free(but=run)
         if why:
             return {"refused": why}
@@ -326,6 +365,8 @@ class Agent:
         r.pop("dirty", None)
         if snap["branch"] == r["branch"] and r.get("frozen"):
             # An unanswered question may keep unpushed work in place. It must be exactly the same work.
+            if snap["operation"]:
+                return {"unsure": "a git operation is unfinished"}
             if snap["fingerprint"] != r["frozen"]:
                 return {"unsure": "retained files changed"}
             r["sha"] = snap["head"]
@@ -365,6 +406,8 @@ class Agent:
         r = self.run(run)
         if self.s["preview"]:
             require(self.s["preview"]["run"] == run, "Another preview is running")
+            if self.preview.status(r) == "stopped":
+                self.preview.start(r)  # reserved, but interrupted before the service came up
             return {"ok": True}
         why = self._free()
         if why:
@@ -404,7 +447,7 @@ class Agent:
 
 OPERATIONS = {
     "inspect": (), "collect": (), "ack": ("id",),
-    "start": ("issue", "run", "required"), "resume": None,
+    "start": ("issue", "run", "required", "until"), "resume": None,
     "ready": ("pr", "sha"), "draft": ("pr",),
     "preview-start": ("run",), "preview-stop": (), "forget": ("run",),
 }  # fmt: skip

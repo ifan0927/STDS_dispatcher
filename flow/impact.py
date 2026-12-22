@@ -62,20 +62,27 @@ def settings(text):
 # Program checks on the facts
 
 
-def destructive(files):
-    """Added SQL in the Up half of a migration that removes or moves data."""
-    hits = []
+def operations(files):
+    """Added SQL in the Up half of a migration that removes or moves data, as {place: what}.
+
+    Statements are joined first, so a line break hides nothing. Both models must then say whether
+    each one is part of the approved text.
+    """
+    hits = {}
     for f in files:
         if not f["path"].endswith(".sql") or "migration" not in f["path"] or not f.get("patch"):
             continue
-        down = False
+        down, added = False, []
         for line in f["patch"].splitlines():
             if "+goose Down" in line:
                 down = True
             elif "+goose Up" in line or line.startswith("@@"):
                 down = False
-            if line.startswith("+") and not down and _DESTRUCTIVE.search(line):
-                hits.append(f"{f['path']}：{line[1:].strip()[:120]}")
+            if line.startswith("+") and not down:
+                added.append(line[1:].partition("--")[0])
+        for statement in " ".join(added).split(";"):
+            if m := _DESTRUCTIVE.search(" ".join(statement.split())):
+                hits[f"{f['path']} 第 {len(hits) + 1} 個資料操作"] = " ".join(m[0].split()[:3]).lower()
     return hits
 
 
@@ -83,9 +90,9 @@ def sensitive_files(files, c):
     return sorted({f["path"] for f in files for p in c["sensitive_paths"] if f["path"].startswith(p)})
 
 
-def program_rules(event, files, members, c):
+def program_rules(event, members):
     """Hard rules the program can establish without a model."""
-    hard = [f"資料刪除或搬移：{hit}" for hit in destructive(files)]
+    hard = []
     for f in event.get("findings") or []:
         for n in f["targets"]:
             if n == event["n"]:
@@ -156,7 +163,7 @@ evidence 必須以可查的位置開頭：工作單寫成 #100「驗收條件」
 - affected：受影響的其他工作單與段落名稱。沒有就 []。
 - needs：需要增單、取消單或改驗收時列出。沒有就 []。
 - sensitive：差額碰到金額規則、權限、資料刪除或搬移時列出。已在核准規格內的不要列。
-- paths：INPUT.sensitive_files 的每個檔案都要判斷。改動在核准規格內填 approved，超出填 extra。
+- paths：INPUT.sensitive_files 的每一項都要判斷，且只判斷一次，path 照抄。改動或資料操作在核准規格內填 approved，超出填 extra。INPUT.operations 說明各資料操作是什麼。
 - unclear：INPUT 不足以判斷影響範圍時為 true。
 - answer：只有 event.type 是 ask，且 INPUT.docs 有明文條款足以直接回答時，填該檔 path 與逐字 quote。否則 null。
 - summary：一句繁體中文，60 字內，說明差額是什麼。不得含個資、憑證或原始對話。
@@ -252,6 +259,7 @@ def check_sheet(sheet, data):
     for x in sheet["paths"]:
         _keys(x, "path", "verdict")
         _need(x["verdict"] in ("approved", "extra"), "paths 判斷無效")
+        _need(x["path"] not in verdicts, "同一檔案有兩筆判斷")
         verdicts[x["path"]] = x["verdict"]
     _need(set(data["sensitive_files"]) <= set(verdicts), "未逐一判斷敏感檔案")
     out["extra"] = sorted(p for p in data["sensitive_files"] if verdicts[p] == "extra")
@@ -279,6 +287,7 @@ def combine(sheets, data, hard, c):
         "threshold": c["threshold"],
         "sheets": sheets,
         "hard": list(hard),
+        "own": False,
         "missing": [v for v in VENDORS if v not in sheets],
         "answer": None,
         "axes": None,
@@ -301,9 +310,12 @@ def combine(sheets, data, hard, c):
                 result["hard"].append(f"影響已開工的 #{a['issue']}")
             if "驗收條件" in a["sections"]:
                 result["hard"].append(f"需要改 #{a['issue']} 的驗收條件")
-        result["hard"] += [f"{NEEDS[k]}：{e}" for k, e in sheet["needs"]]
-        result["hard"] += [f"{SENSITIVE[k]}超出核准內容：{e}" for k, e in sheet["sensitive"]]
-        result["hard"] += [f"敏感檔案超出核准內容：{p}" for p in sheet["extra"]]
+        # These concern the reported issue itself, whatever the evidence happens to mention.
+        about = [f"{NEEDS[k]}：{e}" for k, e in sheet["needs"]]
+        about += [f"{SENSITIVE[k]}超出核准內容：{e}" for k, e in sheet["sensitive"]]
+        about += [f"敏感檔案或資料操作超出核准內容：{p}" for p in sheet["extra"]]
+        result["hard"] += about
+        result["own"] = result["own"] or bool(about)
     result["hard"] = list(dict.fromkeys(result["hard"]))
     result["affected"] = [{"issue": n, "sections": sorted(s)} for n, s in sorted(affected.items())]
     if data.get("truncated") or any(s["unclear"] for s in sheets.values()):
@@ -354,6 +366,10 @@ def entry(event, result, outcome):
         for f in event.get("findings") or []
     ]
     lines.append("發現  " + ("；".join(found) if found else "無"))
+    touched = [f"#{a['issue']}" + "".join(f"「{s}」" for s in a["sections"]) for a in result["affected"]]
+    lines.append("影響  " + ("、".join(touched) if touched else "沒有其他單"))
+    if event.get("review_session"):
+        lines.append(f"互審  {event['review_session']}")
     cited, codes = {}, {}
     for sheet in result["sheets"].values():
         for _, e in sheet["scores"].values():

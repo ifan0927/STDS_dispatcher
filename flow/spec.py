@@ -13,6 +13,7 @@ _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _KEY = r"[A-Z0-9][A-Za-z0-9-]{0,63}"
 _HOLD = re.compile(rf"Hold: ({_KEY}) stage=start ref=#([1-9][0-9]*)/ticket/([0-9a-f]{{10}})")
 _LOOKS_LIKE_HOLD = re.compile(r"(?i)^(?:[-*+]\s+)?holds?\b")
+QUESTION = re.compile(r"<!-- stds:question v=2 ticket=([0-9a-f]{10}) ")
 _DECISION = re.compile(
     rf"<!-- stds:decision ticket=([0-9a-f]{{10}}) result=(continue|redo)(?: release=({_KEY}(?:,{_KEY})*))? -->"
 )
@@ -79,6 +80,11 @@ def _walk(body):
             yield i, line, section
 
 
+def _is_heading(line, name):
+    m = _HEADING.match(line)
+    return bool(m) and m[1].rstrip("# \t").rstrip(":：") == name
+
+
 def holds(body):
     """Every hold under 相依. A malformed one still holds the issue, with key None."""
     found = []
@@ -96,7 +102,13 @@ def holds(body):
 
 def digest(title, body):
     """The approved text. Well-formed holds are process notes, everything else counts."""
-    drop = {i for i, line, s in _walk(body) if s == "相依" and _HOLD.fullmatch(line.strip())}
+    rows = list(_walk(body))
+    drop = {
+        i for i, line, s in rows if s == "相依" and (not line.strip() or _HOLD.fullmatch(line.strip()))
+    }
+    if not any(s == "相依" and line.strip() and i not in drop for i, line, s in rows):
+        # An empty section, or one that exists for the holds alone, says nothing that was approved.
+        drop |= {i for i, line, s in rows if s is None and _is_heading(line, "相依")}
     kept = [line.rstrip() for i, line in enumerate((body or "").splitlines()) if i not in drop]
     return sha([title, "\n".join(kept).strip()])
 
@@ -113,7 +125,7 @@ def add_hold(body, key, source, ticket):
     rows = body.splitlines()
     at = last = None
     for i, row, section in _walk(body):
-        if section is None and (m := _HEADING.match(row)) and m[1].rstrip("# \t").rstrip(":：") == "相依":
+        if section is None and _is_heading(row, "相依"):
             at = last = i
         elif (
             at is not None
@@ -122,10 +134,15 @@ def add_hold(body, key, source, ticket):
         ):
             last = i
     if at is None:
-        return body.rstrip() + "\n\n## 相依\n\n" + line + "\n"
-    rows[last + 1 : last + 1] = ["", line] if last == at else [line]
-    result = "\n".join(rows) + "\n"
-    if key not in [h["key"] for h in holds(result)]:
+        result = body.rstrip() + "\n\n## 相依\n\n" + line + "\n"
+    else:
+        rows[last + 1 : last + 1] = ["", line] if last == at else [line]
+        result = "\n".join(rows) + "\n"
+    # A fence left open above would swallow the line. Only a hold that can be read again counts.
+    same = [h for h in holds(result) if h["key"] == key] == [
+        {"key": key, "source": source, "ticket": ticket}
+    ]
+    if not same or digest("", result) != digest("", body):
         raise ValueError("cannot place the hold")
     return result
 
@@ -184,7 +201,14 @@ def decisions(comments, ticket, owner, app):
             and text.strip()
         ):
             named = (m[3] or "").split(",") if m[3] else []
-            result.append({"id": c["id"], "result": m[2], "release": [k for k in named if k in keys]})
+            result.append(
+                {
+                    "id": c["id"],
+                    "result": m[2],
+                    "release": [k for k in named if k in keys],
+                    "text": text.strip(),
+                }
+            )
     return result
 
 

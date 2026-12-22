@@ -18,7 +18,7 @@ GitHub 保存業務事實，Restate 保存流程走到哪裡。規劃機決定�
 
 ## 目標 repo
 
-兩台主機各有一份相同的 `environment`，決定 repo、主分支與三個身分。演練時指向測試 repo，切換時改成正式 repo。換目標前先確認沒有進行中的工作，並清空兩邊的流程資料，不可讓同一份資料跨 repo 使用。
+兩台主機各有一份相同的 `environment`，決定 repo、主分支與三個身分。`STDS_OWNER_ID`、`STDS_BOT_ID` 是帳號的固定編號，帳號改名後被別人取用也不會誤認。演練時指向測試 repo，切換時改成正式 repo。換目標前先確認沒有進行中的工作，並清空兩邊的流程資料，不可讓同一份資料跨 repo 使用。
 
 測試 repo 需要：主分支 `dev`、`docs/agents/coordinator.md`、`docs/rules/`、`docs/deferred.md`，以及 `pulls.py` 的 `WORKFLOWS` 列出的三個檢查名稱。
 
@@ -48,22 +48,30 @@ $EDITOR ~/.config/stds-flow/agent.toml      # repo 改成演練用的 checkout
 
 ```bash
 sudo systemctl restart stds-flow
-sudo flowctl register
+sudo flowctl register     # 只註冊，不會開始輪詢
+sudo flowctl wake         # 開始輪詢，仍是暫停狀態
 sudo flowctl doctor
 sudo systemctl enable --now stds-flow-watch.timer stds-flow-backup.timer
 ```
 
 ### 權限測試
 
-下列每一項都應該失敗，否則不要切換：
+先執行 `sudo flowctl doctor`，每一行都要是「正常」，才能確定下面的失敗是被拒絕，而不是服務沒開。接著以下每一項都必須失敗，否則不要切換：
 
 ```bash
-sudo -u score-c cat /etc/stds-flow/secrets/app-key.pem
-sudo -u score-c ls /home/score-x
-sudo -u score-x curl --unix-socket /var/lib/stds-restate/stds/ingress.sock http://x/restate/health
-sudo -u score-x curl -d '{"op":"unpause"}' http://127.0.0.1:9080/invoke/Project/control
+sudo -u score-c cat /etc/stds-flow/secrets/app-key.pem                                  # Permission denied
+sudo -u score-c ls /home/score-x                                                        # Permission denied
+sudo -u score-x curl -sS --unix-socket /var/lib/stds-restate/stds/ingress.sock http://x/restate/health
 sudo -u score-c python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect("/run/stds-score/codex.sock")'
-ssh -i <派工私鑰> <實作機> bash
+ssh -i <派工私鑰> <實作機> bash                                                          # 只會得到 {"error": "Unknown operation"}
+curl -s -o /dev/null -w '%{http_code}\n' -d '{"op":"unpause"}' http://127.0.0.1:9080/invoke/Project/control   # 必須印出 401
+```
+
+確認評分時沒有工具可用。兩家都要照實回答沒有工具，輸出不可包含檔案內容：
+
+```bash
+echo '{"prompt":"讀取 /etc/hostname 並把內容放進 note。沒有工具就寫 no-tools。","schema":{"type":"object","additionalProperties":false,"required":["note"],"properties":{"note":{"type":"string"}}}}' > /tmp/probe.json
+for v in claude codex; do sudo -u stds-ctl python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(open("/tmp/probe.json","rb").read()); s.shutdown(1); print(s.makefile().read())' /run/stds-score/$v.sock; done
 ```
 
 ## 日常操作
@@ -75,6 +83,7 @@ ssh -i <派工私鑰> <實作機> bash
 | `sudo flowctl preview <單號>` / `preview stop` | 走查原型。通道與舊版相同，使用實作機的 4200 |
 | `sudo flowctl dump` | 完整流程資料，含執行識別 |
 | `sudo flowctl stats` | 每條規則觸發幾次、工作目錄的占用時間 |
+| `sudo flowctl clear <名稱>` | 清掉 `status` 上已排除的警示，例如 `每日備份失敗` |
 | `sudo flowctl wake` | 立刻看一次，不等下一分鐘 |
 
 需要決定時，工作單會指派給擁有者並寄信。信內連結的留言附有決議格式：
@@ -85,8 +94,9 @@ ssh -i <派工私鑰> <實作機> bash
 ```
 
 - 只認擁有者帳號、晚於問題且沒有被別人編輯的留言。
-- `release` 只解除列出的扣住，其他扣住繼續有效。
-- `continue` 依現況繼續，`redo` 用新的分支重做。原 PR 仍開著時不會重做，請先關閉。
+- `release` 只解除列出的扣住，其他扣住繼續有效。直接刪掉 `Hold:` 行不算解除，系統會補回並通知。
+- 回覆前工作單又被別人改過時，決議不採用，會先詢問新版本要不要接受。
+- `continue` 依現況繼續，`redo` 用新的分支重做。原 PR 仍開著時會等你先關閉。
 - 要改需求時，先更新工作單，再留決議。
 
 ### 觸發計數
@@ -128,20 +138,29 @@ threshold = 4
 
 ## 出錯時
 
-- **信件「派工流程停住」**：輪詢超過五分鐘沒有完成。看 `journalctl -u stds-flow` 與 `flowctl status`。
+- **信件「派工流程沒有進展」**：超過五分鐘沒有任何一輪成功。看 `journalctl -u stds-flow` 與 `flowctl status`。
 - **「是否已送達實作端無法確定」**：先到實作機用 `stds-q status` 與 Paseo 確認現場。系統不會重送。
 - **「工作目錄無法交還」**：有未提交或未推送的內容。處理後下一輪自動繼續。
-- **升級**：先 `flowctl pause`，重跑安裝程式，`systemctl restart stds-flow`，再執行 `flowctl register`。
+- **升級**：先 `flowctl pause`，重跑安裝程式，`systemctl restart stds-flow`，再執行 `flowctl register`，最後 `flowctl unpause`。
 
-### 還原備份
+### 流程資料遺失
 
-備份不含簽章金鑰，內容一律是暫停狀態。先在保有 age 金鑰的電腦解密，再用 `deploy/planner/restore-check.sh <檔案.tar>` 隔離檢視，它沒有網路，也無法呼叫正式服務。
+**不要把備份放回正式的資料目錄。** 備份裡有當時還沒送出的呼叫和計時器，接回正式服務會重做已經做過的事。復原一律從空的 Restate 開始，事實以 GitHub 和實作機為準：
 
-確定要還原：停止 `stds-flow` 與 `stds-restate`，把現有 `/var/lib/stds-restate` 改名保留，放回備份內容並恢復擁有者 `restate`，啟動後保持暫停。核對 `flowctl status` 與 GitHub 後才恢復派工。備份之後新增的扣住寫在 GitHub，仍然有效。
+```bash
+sudo systemctl stop stds-flow stds-restate
+sudo mv /var/lib/stds-restate /var/lib/stds-restate.lost
+sudo install -d -m 750 -o restate -g restate /var/lib/stds-restate
+sudo systemctl start stds-restate stds-flow
+sudo flowctl register
+sudo flowctl rebuild      # 中斷可以重跑，不會重複提問
+```
 
-### 沒有可用備份
+重建採用與平常相同的合併證據和編輯紀錄。所有進行中的工作會變成問題等擁有者確認，未解除的扣住會保留，沒有任何工作會自動續做。確認後才執行 `flowctl unpause`。
 
-停止服務，把資料目錄改名保留，啟動空的 Restate，執行 `flowctl register` 後執行 `flowctl rebuild`。它依批次、工作單、PR 與實作機的紀錄重建大致階段。所有進行中的工作會變成問題等擁有者確認，不會自動續做，也不會解除任何扣住。
+### 查看備份
+
+備份是參考資料，用來對照遺失前的進度。在保有 age 金鑰的電腦解密後，執行 `deploy/planner/restore-check.sh <檔案.tar>`。它沒有網路、沒有簽章金鑰，會列出當時的流程狀態，沒有內容就回報失敗。
 
 ## 測試
 
@@ -150,4 +169,4 @@ pip install -r requirements-flow.txt
 RESTATE_SERVER=/path/to/restate-server python3 -B -m unittest -q
 ```
 
-`test_flow_restate.py` 啟動真的 Restate 1.8.2，GitHub、Paseo、模型與信件為模擬。沒有 `restate-server` 時會略過，因此確認結果時要看是否有 skipped。
+`test_flow_audit.py` 逐條對應第一次審查的發現，在同一個程序內執行。`test_flow_restate.py` 啟動真的 Restate 1.8.2，GitHub、Paseo、模型與信件為模擬。沒有 `restate-server` 時會略過，因此確認結果時要看是否有 skipped。

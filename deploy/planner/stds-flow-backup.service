@@ -1,5 +1,7 @@
 [Unit]
 Description=Nightly backup of the STDS flow
+# Also covers what the script cannot report itself, such as a missing environment file.
+OnFailure=stds-flow-alert@%N.service
 
 [Service]
 Type=oneshot

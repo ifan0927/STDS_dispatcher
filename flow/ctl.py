@@ -55,7 +55,9 @@ def show(s):
     lines += [f"重試中：{k}　{v.get('error')}（{v['count']} 次）" for k, v in s["faults"].items()]
     if s["tick_error"]:
         lines.append("上一輪失敗：" + s["tick_error"])
-    lines.append(f"最後更新：{int(time.time()) - s['last_tick']} 秒前" if s["last_tick"] else "尚未開始")
+    if s["recovering"]:
+        lines.append("重建中，請完成 flowctl rebuild")
+    lines.append(f"最後成功：{int(time.time()) - s['last_ok']} 秒前" if s["last_ok"] else "尚未開始")
     return "\n".join(lines)
 
 
@@ -73,6 +75,8 @@ def main(argv):
     a = sub.add_parser("preview", help="預覽等走查的原型")
     a.add_argument("issue", help="單號或 stop")
     a = sub.add_parser("alert", help="直接寄信，不經過 Restate")
+    a.add_argument("subject")
+    a = sub.add_parser("clear", help="清掉一項已排除的警示")
     a.add_argument("subject")
     args = p.parse_args(argv)
     c = tomllib.loads(Path(CONFIG).read_text())
@@ -98,11 +102,11 @@ def main(argv):
     if args.op == "register":
         uri = c["restate"].get("service", "http://127.0.0.1:9080")
         row = http_json(admin, "POST", "/deployments", {"uri": uri, "force": False})
-        call("control", {"op": "wake"})
         return json.dumps({"deployment": row["id"]})
     if args.op == "alert":
-        direct().send_mail(f"alert-{int(time.time())}", None, args.subject, [sys.stdin.read()[:4000]])
-        return "sent"
+        return alert(call, args.subject, sys.stdin.read()[:4000])
+    if args.op == "clear":
+        return json.dumps(call("control", {"op": "clear-fault", "name": args.subject}))
     if args.op == "watch":
         return watch(call)
     if args.op == "doctor":
@@ -110,7 +114,8 @@ def main(argv):
     if args.op == "rebuild":
         from flow.recover import rebuild
 
-        order, report = rebuild(direct(), int(time.time()))
+        claim = call("control", {"op": "recover"})["recovering"]
+        order, report = rebuild(direct(), int(time.time()), claim)
         call("control", order)
         text = report or ["沒有進行中的工作。"]
         call("control", {"op": "mail", "mail": {"key": f"rebuild-{int(time.time())}", "n": None,
@@ -124,12 +129,44 @@ def direct():
     return Env(CONFIG).hub
 
 
+def alert(call, subject, text):
+    """For jobs outside the flow. Three independent traces: status, the open batch issue, and mail."""
+    failed = []
+
+    def attempt(name, action):
+        try:
+            action()
+        except Exception as exc:
+            failed.append(f"{name}：{exc}")
+
+    attempt("狀態", lambda: call("control", {"op": "fault", "name": subject, "error": text}))
+    hub = direct()
+
+    def assign():
+        from flow import spec
+        from target import OWNER
+
+        rows = [n for n, i in hub.gh.board().items() if spec.is_batch(i["body"]) and i["author"] == OWNER]
+        for n in rows[:1]:
+            hub.gh.assign(n, False)
+            hub.gh.assign(n, True)
+
+    attempt("指派", assign)
+    attempt("信件", lambda: hub.send_mail(f"alert-{int(time.time())}", None, subject, [text]))
+    if failed:
+        raise RuntimeError("；".join(failed))
+    return "sent"
+
+
 def watch(call):
     """The wake-up chain should never stop. If it did, start it again and say so."""
     stamp = Path(os.environ.get("STATE_DIRECTORY", "/var/lib/stds-flow"), "alerted")
     try:
-        late = int(time.time()) - call("status")["last_tick"]
-        why = f"輪詢已停 {late} 秒" if late > STALE else None
+        s = call("status")
+        late = int(time.time()) - s["last_ok"]
+        why = f"已 {late} 秒沒有成功的一輪。{s['tick_error'] or ''}" if late > STALE else None
+        if s["recovering"] or not s["last_tick"]:
+            why = None  # being rebuilt, or never started
     except (RuntimeError, OSError) as exc:
         why = str(exc)
     if not why:
@@ -143,7 +180,7 @@ def watch(call):
         direct().send_mail(
             f"watch-{int(time.time())}",
             None,
-            "派工流程停住",
+            "派工流程沒有進展",
             [why, "已嘗試重新喚醒。請執行 flowctl status。"],
         )
         stamp.touch()
@@ -162,9 +199,19 @@ def doctor(call):
 
     check("Restate", lambda: "已暫停" if call("status")["paused"] else "派工中")
     check("GitHub App", lambda: hub.gh.get("")["full_name"])
+    check("帳號編號", _numbers)
     check("App 不能寫程式碼", lambda: _limited(hub.gh))
     check("實作機", lambda: "安靜" if hub.call("inspect", {})["quiet"] else "有 agent 在工作")
     return "\n".join(rows)
+
+
+def _numbers():
+    from target import IDS
+
+    missing = [k for k, v in IDS.items() if not v]
+    if missing:
+        raise RuntimeError("environment 沒有設定編號：" + "、".join(missing))
+    return "已設定"
 
 
 def _limited(gh):

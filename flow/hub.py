@@ -4,6 +4,7 @@ Writes look first, act once and read back, so repeating a step after a crash can
 """
 
 import json
+import logging
 import re
 import smtplib
 import subprocess
@@ -23,19 +24,21 @@ from github import Api
 from issues import _login, _repo
 from target import APP, BASE, BOT, NAME, ORG, OWNER, REPO
 
+log = logging.getLogger("stds-flow")
 RULE_ID = re.compile(r"\b[A-Z]{2,12}-[0-9]{3}\b")
 DOC = re.compile(r"\bdocs/[\w./\-\u4e00-\u9fff]+\.md\b")
 DIFF_LIMIT = 160_000
+RECHECKS, RECHECK_WAIT = 4, 5
 EDITS = _repo("""
 query($number:Int!) {
   repository(owner:"@ORG",name:"@NAME") {
     issue(number:$number) {
       number createdAt
       userContentEdits(first:100) {
-        totalCount nodes { editedAt deletedAt editor { __typename login } }
+        totalCount nodes { editedAt deletedAt editor { ...Who } }
       }
       timelineItems(last:100,itemTypes:[RENAMED_TITLE_EVENT]) {
-        totalCount nodes { ... on RenamedTitleEvent { createdAt actor { __typename login } } }
+        totalCount nodes { ... on RenamedTitleEvent { createdAt actor { ...Who } } }
       }
     }
   }
@@ -117,7 +120,7 @@ def edited_only_by(gh, n, since, people):
         if _when(e["editedAt"]) > _when(row["createdAt"])
     ]
     changes = text + [(e["actor"], e["createdAt"]) for e in names["nodes"]]
-    return all(_login(who) in people for who, at in changes if _when(at) > since)
+    return all(_login(who) in people for who, at in changes if _when(at) >= since)
 
 
 class Facts:
@@ -126,15 +129,18 @@ class Facts:
     def __init__(self, gh, call, view, now):
         self.gh, self.call, self.view, self.now = gh, call, view, now
         self.items = {int(n): i for n, i in view["items"].items()}
-        self.proofs = set(view["proofs"])
+        self.proofs = {}
 
     def read(self):
         gh = self.gh
         self.rows = gh.board()
         batches, errors = self.batches()
         members = {n: b for b in batches for n in b["members"]}
+        asked = {t["issue"] for t in self.view["tickets"].values()}
         over = {n for n, i in self.items.items() if i["phase"] in ("done", "cancelled")}
-        wanted = (set(members) | set(self.items)) - over
+        # Finished issues are read again while something about them is open, or when they were reopened.
+        quiet = {n for n in over if n not in asked and n not in self.rows}
+        wanted = (set(members) | set(self.items)) - quiet
         self.graph, self.invalid = {}, {}
         self.dependencies(wanted)
         issues = {str(n): self.issue(n, members.get(n)) for n in sorted(wanted)}
@@ -164,7 +170,6 @@ class Facts:
             "decisions": self.decisions(issues),
             "agent": agent,
             "reports": reports,
-            "proofs": sorted(self.proofs),
         }
 
     def unreported(self, n, branch):
@@ -241,24 +246,25 @@ class Facts:
             self.invalid[n] = "相依形成循環"
 
     def merged(self, n):
-        """Managed work counts only after its own analysis is settled."""
-        if n in self.items:
-            return self.items[n]["phase"] == "done"
-        if self.row(n)["state"] != "closed":
+        """Managed work counts only after its own analysis, and only while GitHub still proves the merge."""
+        if n in self.items and self.items[n]["phase"] != "done":
             return False
-        if n not in self.proofs and self.gh.merged(n):
-            self.proofs.add(n)
-        return n in self.proofs
+        if n not in self.proofs:
+            self.proofs[n] = self.row(n)["state"] == "closed" and bool(self.gh.merged(n))
+        return self.proofs[n]
 
     def passed(self, n):
         i = self.items.get(n)
-        return bool(i and (i["phase"] == "done" or i["passed"] == "prototype"))
+        if not i or i["phase"] == "cancelled":
+            return False
+        return self.merged(n) if i["phase"] == "done" else i["passed"] == "prototype"
 
     def outline(self, row):
         return {
             "state": row["state"], "digest": spec.digest(row["title"], row["body"]), "trusted": True,
             "holds": spec.holds(row["body"]), "invalid": None, "waits": [], "resume_waits": [],
             "resume_after": [], "needs": [], "open_prs": [], "stage": None, "merged": False,
+            "ours": row.get("author") in (OWNER, BOT, APP),
         }  # fmt: skip
 
     def issue(self, n, batch):
@@ -278,11 +284,7 @@ class Facts:
             out["waits"] += [f"#{x} 原型通過" for x in graph["prototype"] if not self.passed(x)]
             out["resume_waits"] = [f"#{x} 合併" for x in graph["resume"] if not self.merged(x)]
         if not item or item["spec"] != out["digest"]:
-            since = (
-                self.view["batches"].get(str(item["batch"]), {}).get("created", 0)
-                if item
-                else batch["created"]
-            )
+            since = item["trusted_at"] if item else batch["created"]
             out["trusted"] = edited_only_by(self.gh, n, since, {OWNER, APP})
         if row["state"] == "closed":
             out["merged"] = bool(item and self.gh.merged(n))
@@ -302,13 +304,13 @@ class Facts:
         out = {
             "number": p["number"], "state": p["state"], "draft": p["draft"], "sha": p["sha"],
             "valid": p["author"] == BOT and p["branch"] == item["branch"] and n in p["linked"],
-            "body": spec.sha(re.sub(r"\[[xX]\]", "[ ]", " ".join(p["body"].split())))[:16],
+            "body": described(p["body"]),
             "by_owner": p["by"] == OWNER, "reviews": [], "checks": {"status": "pending"}, "proof": False,
         }  # fmt: skip
         if item["phase"] in ("running", "analysing") and p["state"] == "open":
             return out
         out["reviews"] = [
-            {k: r[k] for k in ("id", "sha", "state", "submitted", "edited")} | {"body": r["body"][:200]}
+            {k: r[k] for k in ("id", "sha", "state", "submitted", "edited")} | {"body": short(r["body"])}
             for r in self.gh.reviews(p["number"])
             if r["author"] == OWNER and r["state"] not in ("PENDING", "DISMISSED")
         ]
@@ -332,15 +334,21 @@ class Facts:
                     comments[n] = self.gh.comments(n)
                 except (RuntimeError, FileNotFoundError):
                     comments[n] = []
-            out[ticket] = spec.decisions(comments[n], ticket, OWNER, APP)
+            out[ticket] = [{**d, "issue": n} for d in spec.decisions(comments[n], ticket, OWNER, APP)]
         return out
 
     def agent(self):
         try:
             return self.call("inspect", {}), self.call("collect", {})["reports"]
         except RuntimeError as exc:
-            self.view.setdefault("warnings", []).append(str(exc))
+            log.warning("%s", exc)
             return None, []
+
+
+def short(body):
+    """Enough of a review to recognise a command. A longer text can never equal one."""
+    text = body.strip()
+    return text if len(text) <= 200 else text[:200] + "…"
 
 
 class Hub:
@@ -355,23 +363,33 @@ class Hub:
     # Comments: find by first line and author, update in place, never post blindly twice
 
     def _find(self, n, marker):
+        """The record with this first line. Of two, the older one counts and the later one is removed."""
         found = [
             c
             for c in self.gh.comments(n)
             if c["author"] == APP and c["body"].splitlines()[:1] == [marker]
         ]
-        if len(found) > 1:
-            raise RuntimeError(f"#{n} has duplicate records")
+        for extra in found[1:]:
+            self.gh.delete(f"issues/comments/{extra['id']}")
         return found[0] if found else None
 
     def _post(self, n, text):
-        old = self._find(n, text.splitlines()[0])
+        marker = text.splitlines()[0]
+        old = self._find(n, marker)
         if not old:
-            row = self.gh.post(f"issues/{n}/comments", {"body": text})
-            old = {"id": row["id"], "body": row["body"]}
+            try:
+                self.gh.post(f"issues/{n}/comments", {"body": text})
+            except RuntimeError:
+                # It may have been stored although the answer was lost. Look several times before giving up.
+                for _ in range(RECHECKS):
+                    time.sleep(RECHECK_WAIT)
+                    if self._find(n, marker):
+                        break
+                else:
+                    raise
         elif old["body"].replace("\r\n", "\n") != text:
             self.gh.patch(f"issues/comments/{old['id']}", {"body": text})
-        seen = self._find(n, text.splitlines()[0])
+        seen = self._find(n, marker)
         if not seen or seen["body"].replace("\r\n", "\n").rstrip() != text.rstrip():
             raise RuntimeError(f"#{n} comment not confirmed")
         return seen["id"]
@@ -389,7 +407,7 @@ class Hub:
 
     def record(self, batch, n, key, text):
         """At most one comment per issue on the batch, holding each event once."""
-        text = neutral(text)
+        text = "\n".join(public(line) for line in text.splitlines())
         old = self._find(batch, spec.item_marker(n))
         entries = [e for e in (spec.item_entries(old["body"]) if old else []) if spec.entry_key(e) != key]
         # GitHub accepts 65,536 characters. The oldest entries go first.
@@ -397,11 +415,30 @@ class Hub:
             entries.pop()
         self._post(batch, spec.item_comment(n, [text, *entries]))
 
+    def resolved(self, batch, n, ticket, comments, keys):
+        """Note the owner's answer beside the result that asked for it."""
+        old = self._find(batch, spec.item_marker(n))
+        if not old:
+            return
+        links = "、".join(
+            f"[{c}](https://github.com/{REPO}/issues/{n}#issuecomment-{c})" for c in comments
+        )
+        note = f"決議 `{ticket}`  留言 {links}" + (f"，解除 {'、'.join(keys)}" if keys else "")
+        entries = []
+        for e in spec.item_entries(old["body"]):
+            if f"ticket `{ticket}`" in e:
+                kept = [x for x in e.splitlines() if not x.startswith(f"決議 `{ticket}`")]
+                e = "\n".join([kept[0].rstrip() + "  ", *kept[1:]]).rstrip() + "  \n" + note
+            entries.append(e)
+        self._post(batch, spec.item_comment(n, entries))
+
     # Issue text: compare, write, read back
 
     def _edit(self, n, change):
         row = self.gh.issue(n)
-        if not row or row["state"] != "open":
+        if not row or row["state"] != "open" or spec.is_batch(row["body"]):
+            return None
+        if row["author"] not in (OWNER, BOT, APP):
             return None
         new = change(row["body"].replace("\r\n", "\n"))
         if new != row["body"].replace("\r\n", "\n"):
@@ -415,7 +452,13 @@ class Hub:
         return row
 
     def hold(self, n, key, source, ticket):
-        return bool(self._edit(n, lambda body: spec.add_hold(body, key, source, ticket)))
+        """False when the text leaves no safe place. The caller still blocks the issue."""
+        try:
+            row = self._edit(n, lambda body: spec.add_hold(body, key, source, ticket))
+        except ValueError as exc:
+            log.warning("#%s: %s", n, exc)
+            return False
+        return bool(row) and {"key": key, "source": source, "ticket": ticket} in spec.holds(row["body"])
 
     def unhold(self, n, key):
         self._edit(n, lambda body: spec.drop_hold(body, key))
@@ -449,11 +492,17 @@ class Hub:
 
     def material(self, event, view):
         """The same read-only snapshot for both models. No earlier score or batch comment is included."""
+        n = event["n"]
+        own = self.gh.issue(n)
+        if spec.digest(own["title"], own["body"]) != event["spec"]:
+            return {"stale": True}
+        pull = self.gh.get(f"pulls/{event['pr']}") if event.get("pr") else None
+        if pull and event.get("head"):
+            if pull["head"]["sha"] != event["head"] or described(pull["body"] or "") != event["body"]:
+                return {"stale": True}
         base = self.gh.get(f"commits/{BASE}")["sha"]
         c = impact.settings(self.file(".github/stds-dispatch.toml", base))
         rows = self.gh.board()
-        n = event["n"]
-        own = self.gh.issue(n)
         issues = {
             str(k): {
                 "title": r["title"], "body": r["body"], "closed": False,
@@ -463,7 +512,6 @@ class Hub:
             if r and k != n and not spec.is_batch(r["body"]) and r["author"] in (OWNER, BOT, APP)
         }  # fmt: skip
         files, truncated, size = [], False, 0
-        pull = self.gh.get(f"pulls/{event['pr']}") if event.get("pr") else None
         if pull:
             for f in self.gh.pages(f"pulls/{event['pr']}/files"):
                 patch = f.get("patch")
@@ -483,27 +531,36 @@ class Hub:
             listing = self.gh.get(f"contents/docs/adr?ref={base}")
             paths |= {r["path"] for r in listing if r["name"].startswith(number)}
         docs = {p: d for p in sorted(paths) if (d := self.file(p, base)) is not None}
-        rulings = [
-            c0["body"].partition("\n")[2].strip()
-            for c0 in self.gh.comments(n)
-            if c0["author"] == OWNER and not c0["edited"] and c0["body"].startswith("<!-- stds:decision")
-        ]
+        notes = self.gh.comments(n)
+        tickets = [m[1] for c0 in notes if (m := spec.QUESTION.match(c0["body"]))]
+        rulings = [d["text"] for t in tickets for d in spec.decisions(notes, t, OWNER, APP)]
+        operations = impact.operations(files)
         data = {
-            "event": {k: v for k, v in event.items() if k not in ("batch", "body", "report")},
+            "event": {
+                k: v
+                for k, v in event.items()
+                if k not in ("batch", "body", "report", "spec", "retry", "review_session")
+            },
             "approved": {"issue": n, "title": own["title"], "body": own["body"], "decisions": rulings},
             "pr": {"title": pull["title"], "body": pull["body"]} if pull else None,
             "issues": issues,
             "files": files,
             "docs": docs,
-            "sensitive_files": impact.sensitive_files(files, c),
+            "sensitive_files": impact.sensitive_files(files, c) + sorted(operations),
+            "operations": operations,
             "commit": base,
             "truncated": truncated,
         }
         return {
             "data": data,
             "settings": c,
-            "hard": impact.program_rules(event, files, issues, c),
+            "hard": impact.program_rules(event, issues),
         }
+
+
+def described(body):
+    """The description as people read it. Ticking a box or rewrapping a line changes nothing."""
+    return spec.sha(re.sub(r"\[[xX]\]", "[ ]", " ".join(body.split())))[:16]
 
 
 def public(text):

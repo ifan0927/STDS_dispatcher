@@ -60,15 +60,20 @@
 | 8 原型與後端單 | `test_08` |
 | 9 關 PR、連同工作單關閉 | `test_09` |
 | 10 動作完成後當機、兩個程序被強制結束 | `test_10`、`test_10b` |
-| 11 資料遺失、還原舊備份 | `test_11`、`test_11b` |
+| 11 資料遺失、開啟舊備份 | `test_11`、`test_11b`、`test_s15`、`test_s16`、`test_s18` |
 | 12 權限 | 只驗服務拒絕未簽章請求（`test_12a`）。帳號隔離須在主機上執行 `docs/flow.zh-TW.md` 的權限測試 |
 | 13 PR 內容 | 由目標 repo 的範本與 coordinator 規則處理 |
 
+第一次審查的 35 項發現逐條對應 `test_flow_audit.py` 與 `test_flow_units.py` 中同編號的測試。S17、S19、R09、R10 屬部署與文件，備份腳本由 `test_flow_deploy.py` 驗證。
+
+已由 Paseo 0.21.6 的原始碼確認：`create_agent` 開出的 session 帶有 `paseo.parent-agent-id`，`ls --json` 列出 `provider/model` 與建立時間。互審因此能檢查上層、廠牌與先後，但查不到它讀過哪些 commit，這部分仍靠 coordinator 規則。
+
 尚未驗證，須在主機或演練時確認：
 
-- 真的 Paseo 0.21.6 是否在互審 session 帶上 `paseo.parent-agent-id`。沒有的話 `Q pr --reviewer` 會拒絕回報。
 - 兩家模型程式登入後的實際輸出，以及額度用盡時的錯誤文字是否符合 `flow/score.py` 的 `QUOTA`。
 - GitHub App 的實際權限、GraphQL 回傳的 App 身分、SMTP 登入。
 - systemd 單元的隔離設定、備份的異機保存、4 GB 主機的記憶體尖峰。
+
+留言寫入後長時間查不到時可能再貼一次。兩則內容相同，以先貼的為準，下次更新時刪掉後者，流程不會因此卡住。
 
 評分在執行中當機時，恢復後可能多呼叫一次模型。評分沒有副作用，結果只採用一份。

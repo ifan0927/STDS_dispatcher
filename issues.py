@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from target import BASE, BOT, NAME, ORG, OWNER, REPO
+from target import BASE, BOT, IDS, NAME, ORG, OWNER, REPO
 
 MANAGED = {
     "ready",
@@ -17,13 +17,16 @@ MANAGED = {
 
 
 def _repo(query):
-    return query.replace("@ORG", ORG).replace("@NAME", NAME)
+    who = (
+        "fragment Who on Actor { __typename login ... on User { databaseId } ... on Bot { databaseId } }"
+    )
+    return query.replace("@ORG", ORG).replace("@NAME", NAME) + (who if "...Who" in query else "")
 
 
 EDITOR = _repo("""
 query($number:Int!) {
   repository(owner:"@ORG",name:"@NAME") {
-    issue(number:$number) { number editor { __typename login } }
+    issue(number:$number) { number editor { ...Who } }
   }
 }""")
 LINKS = _repo("""
@@ -63,7 +66,7 @@ query($number:Int!) {
   }
 }
 fragment Proof on PullRequest {
-  number merged mergedBy { __typename login } baseRefName repository { nameWithOwner }
+  number merged mergedBy { ...Who } baseRefName repository { nameWithOwner }
 }""")
 COMMENTS = _repo("""
 query($number:Int!, $cursor:String) {
@@ -72,9 +75,9 @@ query($number:Int!, $cursor:String) {
       number
       comments(first:100,after:$cursor) {
         nodes {
-          fullDatabaseId body author { __typename login } createdAt lastEditedAt editor { __typename login }
+          fullDatabaseId body author { ...Who } createdAt lastEditedAt editor { ...Who }
           userContentEdits(first:100) {
-            totalCount nodes { editor { __typename login } deletedAt }
+            totalCount nodes { editor { ...Who } deletedAt }
             pageInfo { hasNextPage }
           }
         }
@@ -91,9 +94,18 @@ def _require(ok, message):
 
 
 def _login(user):
-    """GraphQL drops the "[bot]" suffix that REST keeps. Restore it, or a person could pose as the App."""
+    """The name to compare with the configured accounts.
+
+    GraphQL drops the "[bot]" suffix that REST keeps. Restore it, or a person could pose as the App.
+    A released login can be taken by somebody else, so a known account must also have its number.
+    """
     login = (user or {}).get("login")
-    return login + "[bot]" if login and user.get("__typename") == "Bot" else login
+    if not login:
+        return None
+    number = user.get("databaseId") or user.get("id")
+    if IDS.get(login) and number != IDS[login]:
+        return login + " (other account)"
+    return login + "[bot]" if user.get("__typename") == "Bot" else login
 
 
 def _author_only(comment):

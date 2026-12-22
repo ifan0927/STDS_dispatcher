@@ -23,13 +23,14 @@ from restate import (
     WorkflowContext,
 )
 
-from flow import impact, rules
+from flow import impact, rules, spec
 from flow.hub import App, Hub, smtp, ssh
 
 log = logging.getLogger("stds-flow")
 KEY = "STDS"
 QUIET, BUSY = 60, 2
 SCORE_LIMIT = 300
+FACTS_NEED = ("phase", "pr", "passed", "spec", "batch", "branch", "trusted_at")
 REMOTE = {"start", "resume", "ready", "draft", "ack", "forget", "preview_start", "preview_stop"}
 SHORT = timedelta(minutes=10)
 
@@ -149,13 +150,9 @@ async def tick(ctx: ObjectContext, number: int) -> None:
     old = rules.snapshot(p, items)
     now = int(await ctx.time())
     view = {
-        "items": {
-            str(n): {k: i[k] for k in ("phase", "pr", "passed", "spec", "batch", "branch")}
-            for n, i in items.items()
-        },
+        "items": {str(n): {k: i[k] for k in FACTS_NEED} for n, i in items.items()},
         "tickets": p["tickets"],
         "batches": p["batches"],
-        "proofs": p["proofs"],
     }
 
     async def fx(name, **a):
@@ -178,7 +175,6 @@ async def tick(ctx: ObjectContext, number: int) -> None:
     delay, spin = env.interval, await ctx.get("spin", type_hint=int) or 0
     try:
         facts = await step(ctx, "facts", lambda: env.hub.facts(view, now))
-        p["proofs"] = facts.pop("proofs")
         engine = rules.Engine(p, items, facts, fx)
         await engine.tick()
         p["tick_error"] = None
@@ -216,11 +212,11 @@ async def notice(ctx: ObjectContext, m: dict) -> None:
             ctx, "mail", lambda: env.hub.send_mail(m["key"], m["n"], m["subject"], m["lines"]), attempts=2
         )
         p = {**rules.project(), **(await ctx.get("project", type_hint=dict) or {})}
-        if p["faults"].pop("mail", None):
+        if p["faults"].pop("mail " + m["key"], None):
             ctx.set("project", p)
     except rules.StepFailed as exc:
         p = {**rules.project(), **(await ctx.get("project", type_hint=dict) or {})}
-        p["faults"]["mail"] = {
+        p["faults"]["mail " + m["key"]] = {
             "since": int(await ctx.time()),
             "count": m["attempt"] + 1,
             "error": str(exc)[:300],
@@ -245,13 +241,28 @@ async def control(ctx: ObjectContext, order: dict) -> dict:
         ):
             raise TerminalError("只有等原型走查的單可以預覽", status_code=400)
         p["preview_request"] = n
+    elif op == "recover":
+        # Claimed before anything is written on GitHub. Repeating it returns the same claim.
+        busy = [n for n, i in items.items() if i["run"] or i["phase"] != "queued"]
+        if busy and not p["recovering"]:
+            raise TerminalError("已有進行中的流程資料，不能重建", status_code=400)
+        for n in items:
+            ctx.clear(f"item/{n}")
+        p = {**rules.project(), "recovering": p["recovering"] or str(int(await ctx.time()))}
     elif op == "rebuild":
-        if items:
-            raise TerminalError("已有流程資料，不能重建", status_code=400)
-        p["paused"] = True
+        if p["recovering"] != order["claim"]:
+            raise TerminalError("重建識別不符，請重新執行 flowctl rebuild", status_code=400)
         for n, item in order["items"].items():
             ctx.set(f"item/{n}", item)
-        p["tickets"].update(order["tickets"])
+        p.update(paused=True, recovering=None, tickets=order["tickets"])
+    elif op == "fault":
+        p["faults"][order["name"]] = {
+            "since": int(await ctx.time()),
+            "count": 1,
+            "error": order["error"][:300],
+        }
+    elif op == "clear-fault":
+        p["faults"].pop(order["name"], None)
     elif op == "mail":
         ctx.object_send(notice, KEY, {**order["mail"], "attempt": 0})
     elif op != "wake":
@@ -259,7 +270,7 @@ async def control(ctx: ObjectContext, order: dict) -> dict:
     ctx.set("project", p)
     ctx.set("spin", 0)
     await wake(ctx)
-    return {"ok": True, "paused": p["paused"]}
+    return {"ok": True, "paused": p["paused"], "recovering": p["recovering"]}
 
 
 @project.handler(kind="shared")
@@ -268,6 +279,9 @@ async def status(ctx: ObjectSharedContext) -> dict:
     board = await ctx.get("board", type_hint=dict) or {"waiting": "尚未讀取 GitHub", "issues": []}
     keys = (
         "paused",
+        "recovering",
+        "last_ok",
+        "offline",
         "owner",
         "preview",
         "preview_request",
@@ -295,11 +309,14 @@ async def run(ctx: WorkflowContext, order: dict) -> dict:
     event = order["event"]
     try:
         got = await step(ctx, "material", lambda: env.reader.material(event, order["view"]))
-        result = await score(ctx, event, got)
+        if got.get("stale"):
+            result = {"event": event["key"], "n": event["n"], "status": "stale"}
+        else:
+            result = await score(ctx, event, got, order.get("sheets"))
     except rules.StepFailed as exc:
         result = {
             "event": event["key"], "n": event["n"], "status": "incomplete", "notify": True, "missing": list(impact.VENDORS),
-            "hard": ["無法備齊分析材料：" + str(exc)[:200]], "sheets": {}, "affected": known_targets(event),
+            "own": True, "hard": ["無法備齊分析材料：" + str(exc)[:200]], "sheets": {}, "affected": known_targets(event),
             "axes": None, "total": None, "threshold": impact.DEFAULTS["threshold"], "answer": None, "commit": "",
         }  # fmt: skip
     ctx.object_send(concluded, order["repo_key"], result)
@@ -334,15 +351,20 @@ async def model(ctx, name, vendor, prompt, schema, check):
     return answer
 
 
-async def score(ctx, event, got):
+async def score(ctx, event, got, kept=None):
     data, c = got["data"], got["settings"]
-    prompt, sheets = impact.score_prompt(data), {}
+    prompt, version = impact.score_prompt(data), spec.sha([got["data"], got["settings"]])
+    # A model that answered before the other ran out of quota is not asked again for the same material.
+    sheets = dict(kept["sheets"]) if kept and kept["version"] == version else {}
     for vendor in impact.VENDORS:
+        if vendor in sheets:
+            continue
         answer = await model(
             ctx, "score", vendor, prompt, impact.SCORE_SCHEMA, lambda s: impact.check_sheet(s, data)
         )
         if answer.get("quota"):
-            return {"event": event["key"], "n": event["n"], "status": "quota"}
+            kept = {"version": version, "sheets": sheets}
+            return {"event": event["key"], "n": event["n"], "status": "quota", "kept": kept}
         if "ok" in answer:
             sheets[vendor] = answer["ok"]
     return impact.combine(sheets, data, got["hard"], c)
