@@ -4,7 +4,7 @@ A small, deterministic scheduler that hands approved GitHub issues to AI coding 
 
 It polls GitHub once a minute, picks the next eligible issue, creates a branch, starts a coordinator agent through [Paseo](https://paseo.sh), and tracks the work until the owner merges the pull request. The scheduler itself never calls an LLM: agents write and review code, and plain Python decides what runs next.
 
-Built for [ifan0927/STDS](https://github.com/ifan0927/STDS). The repository name, accounts and CI job names are constants in the code, so treat this as a reference implementation rather than a drop-in tool.
+Built for [ifan0927/STDS](https://github.com/ifan0927/STDS). The CI job names are constants in the code, and `target.py` sets the repository and accounts, so treat this as a reference implementation rather than a drop-in tool.
 
 ## How it works
 
@@ -39,7 +39,7 @@ These checks prevent workflow mistakes. They are not a sandbox: agents and the d
 
 ## Requirements
 
-Linux with systemd user services, Python 3.12+, Git, GitHub CLI, Paseo 0.21.6, and a dedicated machine account signed in to `gh`. There are no third-party Python packages.
+Linux with systemd user services, Python 3.12+, Git, GitHub CLI, Paseo 0.21.6, and a dedicated machine account signed in to `gh`. The current dispatcher uses no third-party Python packages.
 
 ## Install
 
@@ -77,7 +77,11 @@ systemctl --user enable --now stds-dispatcher.timer
 python3 -B -m unittest -q
 ```
 
-The suite runs offline. Git tests use real temporary repositories; GitHub, Paseo and systemd are replaced with test doubles.
+Install `requirements-flow.txt` first. The scenarios in `test_flow_restate.py` need `restate-server` 1.8.2 (`RESTATE_SERVER`) and are skipped without it. The suite runs offline. Git tests use real temporary repositories; GitHub, Paseo and systemd are replaced with test doubles.
+
+## Next version
+
+`flow/` holds the 2.1 flow: a [Restate](https://restate.dev) state machine on a planning host decides what runs next, and the implementation host only executes fixed operations. It is installed separately and stays paused until the switch. See [Install and operate](docs/flow.zh-TW.md) (Traditional Chinese).
 
 ## More
 

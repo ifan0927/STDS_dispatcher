@@ -1,0 +1,7 @@
+#!/bin/bash
+# Runs as the control account whoever calls it. root and stds-ctl only.
+set -euo pipefail
+run='set -a; . /etc/stds-flow/environment; set +a; cd /opt/stds-flow/app; exec /opt/stds-flow/venv/bin/python -m flow.ctl "$@"'
+if [[ $(id -un) == stds-ctl ]]; then exec bash -c "$run" flowctl "$@"; fi
+[[ $(id -u) == 0 ]] || { echo 'Use sudo flowctl' >&2; exit 1; }
+exec runuser -u stds-ctl -- bash -c "$run" flowctl "$@"

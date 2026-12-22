@@ -1,0 +1,29 @@
+# /etc/stds-flow/control.toml. No secret belongs in this file.
+listen = "127.0.0.1:9080"
+secrets = "/etc/stds-flow/secrets"   # app-key.pem, dispatch-key, smtp-password (0600, stds-ctl)
+restate_identity = "publickeyv1_..." # printed by install.sh
+
+[restate]
+ingress = "/var/lib/stds-restate/stds/ingress.sock"
+admin = "/var/lib/stds-restate/stds/admin.sock"
+service = "http://127.0.0.1:9080"
+
+[github]
+app_id = 0
+
+[agent]
+host = "user@implementation-host"
+
+[mail]
+host = "smtp.example.com"
+port = 465
+tls = "ssl"              # ssl, starttls or none
+user = "sender@example.com"
+from = "sender@example.com"
+to = "owner@example.com"
+
+[score]
+claude = "/run/stds-score/claude.sock"
+codex = "/run/stds-score/codex.sock"
+# Optional. Remove this line when /srv/stds_old does not exist. The result appears in mail only.
+legacy = "/run/stds-score/legacy.sock"

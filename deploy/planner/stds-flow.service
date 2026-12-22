@@ -1,0 +1,24 @@
+[Unit]
+Description=STDS dispatch flow (Project and Impact)
+After=stds-restate.service network-online.target stds-score-claude.socket stds-score-codex.socket stds-score-legacy.socket
+Wants=network-online.target stds-score-claude.socket stds-score-codex.socket stds-score-legacy.socket
+Requires=stds-restate.service
+
+[Service]
+User=stds-ctl
+SupplementaryGroups=restate
+EnvironmentFile=/etc/stds-flow/environment
+WorkingDirectory=/opt/stds-flow/app
+ExecStart=/opt/stds-flow/venv/bin/python -m flow.service
+Restart=always
+RestartSec=5
+MemoryMax=600M
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+StateDirectory=stds-flow
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

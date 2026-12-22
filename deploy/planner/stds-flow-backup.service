@@ -1,0 +1,8 @@
+[Unit]
+Description=Nightly backup of the STDS flow
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/stds-flow/backup.env
+ExecStart=/opt/stds-flow/app/deploy/planner/backup.sh
+TimeoutStartSec=20min
