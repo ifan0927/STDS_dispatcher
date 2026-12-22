@@ -296,6 +296,26 @@ class Flow(unittest.TestCase):
         self.tick()
         self.assertEqual(self.g.assigned[-1], (103, False))
 
+    def test_open_question_holds_new_issues_but_not_started_work(self):
+        first = self.start(101)
+        self.g.add(102)
+        self.ask(first)
+        self.assertEqual(first["phase"], "planning")
+        self.assertIsNone(self.tick())
+        self.assertIn("a planning question is open", self.d.probe(102)["reasons"])
+        self.decide(first)
+        self.assertEqual(self.tick(), first["id"])
+        self.pr(first)
+        self.assertEqual(self.s["runs"][self.tick()]["issue"], 102)
+
+    def test_open_question_still_lets_a_waiting_run_resume(self):
+        waiting = self.start(101, "原型走查")
+        n = self.pr(waiting, "prototype")
+        asking = self.start(102)
+        self.ask(asking)
+        self.approve(n, "fix", state="CHANGES_REQUESTED")
+        self.assertEqual(self.tick(), waiting["id"])
+
     def test_cap_two_ci_and_review(self):
         first = self.start(101)
         self.pr(first)

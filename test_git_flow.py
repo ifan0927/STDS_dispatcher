@@ -304,25 +304,48 @@ class GitFlowTests(unittest.TestCase):
         self.assertEqual(self.host.rows[107]["labels"], ["ready"])
         self.assertEqual(saved, self.checkout.snapshot())
 
-    def test_clean_question_switches_and_returns_to_original_commit(self):
+    def test_question_holds_new_issues_and_checkout_returns_to_waiting_work(self):
+        self.host.add(98, title="原型走查")
         self.host.add(106)
         self.host.add(107)
         self.invoke()
         first = self.s["owner"]
-        self.tracked.write_text("first issue")
-        saved = self.commit("feature for 106")
+        self.tracked.write_text("prototype")
+        saved = self.commit("prototype for 98")
         self.git("push")
-        ticket = self.ask(first)
-        if self.s["owner"] is None:
-            self.invoke()
-        second = self.s["owner"]
-        self.assertEqual(self.s["runs"][second]["issue"], 107)
-        self.assertEqual(self.tracked.read_text(), "base")
-        self.decide(106, ticket)
+        self.host.pulls[200] = dict(
+            number=200,
+            author=BOT,
+            state="open",
+            linked=[98],
+            draft=True,
+            sha=saved,
+            branch=self.s["runs"][first]["branch"],
+        )
+        self.invoke("report", first, "checkpoint", gate="prototype", pr=200)
+        self.agents.busy = None
         self.invoke()
-        self.assertEqual(self.s["owner"], second)
-        self.assertFalse(self.agents.resumed)
+        self.invoke()
+        second = self.s["owner"]
+        self.assertEqual(self.s["runs"][second]["issue"], 106)
+        self.assertEqual(self.tracked.read_text(), "base")
         self.ask(second)
+        self.invoke()
+        # The open question holds the next new issue, not work that has already started.
+        self.assertIsNone(self.s["owner"])
+        self.assertEqual(self.host.rows[107]["labels"], ["ready"])
+        self.host.reviews_by_pr[200] = [
+            dict(
+                author=OWNER,
+                state="CHANGES_REQUESTED",
+                sha=saved,
+                edited=False,
+                id=201,
+                body="fix",
+                submitted=self.host.now,
+            )
+        ]
+        self.invoke()
         if self.s["owner"] is None:
             self.invoke()
         self.assertEqual(self.s["owner"], first)
@@ -330,7 +353,8 @@ class GitFlowTests(unittest.TestCase):
         run, _, snap = self.agents.resumed[0]
         self.assertEqual((run["id"], snap["head"]), (first, saved))
         self.assertEqual(snap["branch"], self.s["runs"][first]["branch"])
-        self.assertEqual(self.tracked.read_text(), "first issue")
+        self.assertEqual(self.tracked.read_text(), "prototype")
+        self.assertEqual(self.host.rows[107]["labels"], ["ready"])
 
     def test_prototype_waits_for_explicit_dependencies_and_merge_proof(self):
         self.host.add(98, title="原型走查")

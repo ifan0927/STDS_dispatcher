@@ -160,6 +160,10 @@ class Dispatcher:
     def capacity(self):
         return sum(r["phase"] in ("ci", "review") for r in self.runs.values()) < 2
 
+    def asking(self):
+        """An open question means the plan has a gap, and its answer may change other issues."""
+        return any(r["phase"] == "planning" for r in self.runs.values())
+
     def clean(self):
         self.git.check_origin()
         snap = self.git.snapshot()
@@ -844,7 +848,7 @@ class Dispatcher:
             if r["phase"] not in TERMINAL and self.priority(r) is not None
         )
         eligible = []
-        if not waiting and not self.s["request"] and self.capacity():
+        if not waiting and not self.s["request"] and self.capacity() and not self.asking():
             for n in sorted(b.rows):
                 if self.c.get("allowlist") and n not in self.c["allowlist"]:
                     continue
@@ -890,6 +894,8 @@ class Dispatcher:
             reasons.append("paused")
         if self.s["owner"] or self.s["request"] or not self.capacity():
             reasons.append("occupied, preview pending, or delivery limit")
+        if self.asking():
+            reasons.append("a planning question is open")
         if not self.agents.quiet():
             reasons.append("agents busy")
         try:

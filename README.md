@@ -26,6 +26,7 @@ flowchart LR
 - **GitHub is the shared record.** Labels show status, issue comments carry questions and decisions, and PR reviews carry approvals. Local state holds only execution details.
 - **Dependencies live in the issue body**, for example `Depends-on: #97 prototype-ok` or `Resume-after: #99 merged`. Cycles are detected per stage, so a frontend prototype can unblock the backend that it later waits for.
 - **The owner is assigned when it is their turn.** Label changes notify nobody, so the issue is assigned for a prototype, a review or a failure, and unassigned afterwards.
+- **An open question holds new issues.** Its answer often changes neighbouring issues, so only work that has already started continues until the owner decides.
 - **One checkout, one writer.** Waiting work gives up the checkout, so other issues can proceed.
 
 ## Safety
