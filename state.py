@@ -22,10 +22,10 @@ def initial():
 
 
 @contextmanager
-def locked(root, readonly=False):
+def locked(root, readonly=False, blank=initial):
     root = Path(root)
     if readonly and not root.exists():
-        yield initial(), None
+        yield blank(), None
         return
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
@@ -35,10 +35,10 @@ def locked(root, readonly=False):
     try:
         fcntl.flock(fd, fcntl.LOCK_SH if readonly else fcntl.LOCK_EX)
         path = root / "state.json"
-        state = json.loads(path.read_text()) if path.exists() else initial()
-        if state["version"] != 3 or not initial().keys() <= state.keys():
+        state = json.loads(path.read_text()) if path.exists() else blank()
+        if state["version"] != blank()["version"] or not blank().keys() <= state.keys():
             raise RuntimeError("Unknown or incomplete state; do not reset an active queue")
-        if state["owner"] and state["owner"] not in state["runs"]:
+        if state.get("owner") and state["owner"] not in state["runs"]:
             raise RuntimeError("Missing checkout holder")
 
         def save():

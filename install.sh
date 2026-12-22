@@ -18,8 +18,9 @@ fi
 if systemctl --user is-active --quiet stds-dispatcher.timer || systemctl --user is-active --quiet stds-dispatcher.service; then
   echo "Stop the dispatcher timer and let this tick finish before upgrading." >&2; exit 1
 fi
-"$py" -B -m unittest -q
-for mod in board checkout deps dispatcher gate github issues paseo preview protocol pulls state; do
+"$py" -B -m unittest -q test_checkout test_cli test_deps test_dispatcher test_git_flow test_issues \
+  test_paseo test_preview test_protocol test_pulls test_transport
+for mod in board checkout deps dispatcher gate github issues paseo preview protocol pulls state target; do
   install -m 600 "$mod.py" "$dest/"
 done
 printf '#!/bin/bash\nexec %q -B %q "$@"\n' "$py" "$dest/gate.py" > "$HOME/.local/bin/Q"

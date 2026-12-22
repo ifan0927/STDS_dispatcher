@@ -1,48 +1,56 @@
-"""STDS pull request adapter. The only mutation is making an eligible draft ready."""
+"""STDS pull request adapter. The only mutations switch an eligible PR between draft and ready."""
 
 import re
 from datetime import datetime
 from urllib.parse import urlencode
 
-REPO = "ifan0927/STDS"
-BOT = "ifan0927-bot"
+from issues import _login, _repo
+from target import BASE, BOT, ORG, REPO
+
 WORKFLOWS = {
     ".github/workflows/ci.yml": ("快段", "慢段"),
     ".github/workflows/pr-checks.yml": ("PR 層級檢查",),
 }
-PR_QUERY = """
+PR_QUERY = _repo("""
 query($number:Int!, $cursor:String) {
-  repository(owner:"ifan0927",name:"STDS") {
+  repository(owner:"@ORG",name:"@NAME") {
     pullRequest(number:$number) {
       id number state isDraft createdAt headRefOid headRefName baseRefName
       headRepository { nameWithOwner }
       repository { nameWithOwner }
-      author { login } mergedBy { login } body
+      author { __typename login } mergedBy { __typename login } body
       closingIssuesReferences(first:100,after:$cursor) {
         nodes { number repository { nameWithOwner } }
         pageInfo { hasNextPage endCursor }
       }
     }
   }
-}"""
-REVIEW_QUERY = """
+}""")
+REVIEW_QUERY = _repo("""
 query($number:Int!, $cursor:String) {
-  repository(owner:"ifan0927",name:"STDS") {
+  repository(owner:"@ORG",name:"@NAME") {
     pullRequest(number:$number) {
       number
       reviews(first:100,after:$cursor) {
         nodes {
-          fullDatabaseId author { login } commit { oid } state body
+          fullDatabaseId author { __typename login } commit { oid } state body
           submittedAt lastEditedAt
         }
         pageInfo { hasNextPage endCursor }
       }
     }
   }
-}"""
+}""")
 MARK_READY = """
 mutation($pr:ID!) {
   markPullRequestReadyForReview(input:{pullRequestId:$pr}) {
+    pullRequest { id isDraft headRefOid state }
+  }
+}"""
+
+MARK_DRAFT = """
+mutation($pr:ID!) {
+  convertPullRequestToDraft(input:{pullRequestId:$pr}) {
     pullRequest { id isDraft headRefOid state }
   }
 }"""
@@ -90,7 +98,7 @@ class Pulls:
         _require(
             p["repository"]["nameWithOwner"] == REPO
             and (p["headRepository"] or {}).get("nameWithOwner") == REPO
-            and p["baseRefName"] == "dev",
+            and p["baseRefName"] == BASE,
             "Unexpected PR origin or base",
         )
         _require(
@@ -105,24 +113,24 @@ class Pulls:
             "node": p["id"],
             "state": p["state"].lower(),
             "draft": p["isDraft"],
-            "by": (p["mergedBy"] or {}).get("login"),
+            "by": _login(p["mergedBy"]),
             "sha": p["headRefOid"],
             "branch": p["headRefName"],
             "created": _time(p["createdAt"]),
-            "author": (p["author"] or {}).get("login"),
+            "author": _login(p["author"]),
             "body": p["body"] or "",
             "linked": sorted({x["number"] for x in issues if x["repository"]["nameWithOwner"] == REPO}),
         }
 
     def by_branch(self, branch):
-        query = urlencode({"head": "ifan0927:" + branch, "base": "dev", "state": "open"})
+        query = urlencode({"head": ORG + ":" + branch, "base": BASE, "state": "open"})
         return [
             p["number"]
             for p in self.pages("pulls?" + query)
             if p["state"] == "open"
             and p["head"]["ref"] == branch
             and (p["head"]["repo"] or {}).get("full_name") == REPO
-            and p["base"]["ref"] == "dev"
+            and p["base"]["ref"] == BASE
         ]
 
     def reviews(self, number):
@@ -130,7 +138,7 @@ class Pulls:
         records = [
             {
                 "id": int(r["fullDatabaseId"]),
-                "author": (r["author"] or {}).get("login"),
+                "author": _login(r["author"]),
                 "sha": (r["commit"] or {}).get("oid"),
                 "state": r["state"],
                 "body": r["body"] or "",
@@ -159,7 +167,7 @@ class Pulls:
             # GitHub sometimes omits the PR association even for a same-repo PR.
             # If supplied, it must agree with the exact branch, repo and SHA above.
             if r["pull_requests"] and not any(
-                p["number"] == pr["number"] and p["base"]["ref"] == "dev" for p in r["pull_requests"]
+                p["number"] == pr["number"] and p["base"]["ref"] == BASE for p in r["pull_requests"]
             ):
                 continue
             rank = (r["run_number"], r["id"], r["run_attempt"])
@@ -167,9 +175,9 @@ class Pulls:
                 current[workflow] = (rank, r["status"], r["conclusion"])
         return current
 
-    def checks(self, number, sha):
+    def checks(self, number, sha, states=("open",)):
         pr = self.pr(number)
-        _require(pr["sha"] == sha and pr["state"] == "open", "PR closed or HEAD changed")
+        _require(pr["sha"] == sha and pr["state"] in states, "PR closed or HEAD changed")
         runs = self._workflows(pr)
         missing = set(runs) != set(WORKFLOWS)
         pending = skipped = False
@@ -243,4 +251,16 @@ class Pulls:
             and updated["isDraft"] is False
             and updated["state"] == "OPEN",
             "Unexpected PR after ready; verify on GitHub",
+        )
+
+    def draft(self, number):
+        """Take a PR back from formal review. Repeating it is harmless."""
+        p = self.pr(number)
+        _require(p["state"] == "open" and p["author"] == BOT, "Unexpected PR before draft")
+        if p["draft"]:
+            return
+        updated = self.graph(MARK_DRAFT, pr=p["node"])["convertPullRequestToDraft"]["pullRequest"]
+        _require(
+            updated["id"] == p["node"] and updated["isDraft"] is True and updated["state"] == "OPEN",
+            "Unexpected PR after draft; verify on GitHub",
         )
