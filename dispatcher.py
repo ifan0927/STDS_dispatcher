@@ -24,6 +24,8 @@ STATES = {
     "failed": "failed",
 }
 TERMINAL = {"done", "dropped"}
+# GitHub closes the linked issue about a second after the merge.
+MERGE_GRACE = 300
 
 
 def require(ok, reason):
@@ -344,6 +346,8 @@ class Dispatcher:
             if self.now - r["sent"] < self.c["idle_grace"]:
                 return
             # An existing draft alone cannot prove a review or its stage.
+            errored = self.agents.errored(r)
+            cause = "coordinator turn failed" if errored else "missing report"
             snap = self.git.snapshot()
             prs = self.gh.by_branch(r["branch"])
             r["observed_prs"] = prs
@@ -354,21 +358,24 @@ class Dispatcher:
                 or not snap["clean"]
                 or self.git.remote(r["branch"]) != snap["head"]
             ):
-                return self.fail(r, "missing report with unsafe checkout", True)
+                return self.fail(r, cause + " with unsafe checkout", True)
             if prs:
                 p = self.gh.pr(prs[0])
                 if not valid_pr(p, dict(r, sha=snap["head"])):
-                    return self.fail(r, "unrecognized PR after missing report", True)
+                    return self.fail(r, "unrecognized PR after " + cause, True)
             r["sha"] = snap["head"]
             if r.get("reminded"):
-                return self.fail(r, "missing report after one reminder")
+                return self.fail(r, cause + " after one reminder")
             if self.s["paused"] or self.s["halt"]:
                 return
             self.agents.logs(r)
             r["reminded"] = True
             self.send(
                 r,
-                "Report missing. Report current state once using the correct Q command. Do not redo work.",
+                "Your last turn ended with an error. Check the current state, continue the unfinished "
+                "work, then report using the correct Q command. Do not redo finished work."
+                if errored
+                else "Report missing. Report current state once using the correct Q command. Do not redo work.",
             )
 
     def planning(self, r, item):
@@ -453,12 +460,19 @@ class Dispatcher:
                 and p["by"] == OWNER
                 and r.get("green") == r["sha"]
                 and r["phase"] == "review"
-                and self.gh.merged(r["issue"], r["pr"])
             ):
-                r["phase"] = "done"
-                self.sync(r)
-            else:
-                self.fail(r, "PR closed or merged without expected proof", self.holding() is r, True)
+                if self.gh.merged(r["issue"], r["pr"]):
+                    r.pop("merged_since", None)
+                    r["phase"] = "done"
+                    self.sync(r)
+                    return
+                # Everything the owner did checks out. Only GitHub's closing event is missing.
+                if self.now - r.setdefault("merged_since", self.now) < MERGE_GRACE:
+                    r.pop("change", None)
+                    r.pop("retry", None)
+                    r["pending"] = [f"#{r['issue']} closed by merged PR"]
+                    return
+            self.fail(r, "PR closed or merged without expected proof", self.holding() is r, True)
             return
         if not valid_pr(p, r) or (r.get("gate") and not p["draft"]):
             return self.fail(r, "PR identity, draft status or SHA changed", self.holding() is r)
@@ -538,7 +552,7 @@ class Dispatcher:
                 return self.fail(r, "PR closed during planning", r["blocking"], True)
         if r.get("pr") and r["phase"] != "planning":
             self.pull(r)
-            if r["phase"] in TERMINAL or r["phase"] == "failed":
+            if r["phase"] in TERMINAL or r["phase"] == "failed" or "merged_since" in r:
                 return
         if n in b.invalid:
             return self.fail(r, b.invalid[n], r["blocking"], row["state"] == "closed")
