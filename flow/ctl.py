@@ -65,7 +65,7 @@ def main(argv):
     a = sub.add_parser("status", help="查看所有單")
     a.add_argument("--json", action="store_true")
     for name, text in (
-        ("pause", "停止派新工作"), ("unpause", "恢復派工"), ("wake", "立刻看一次"), ("dump", "完整流程資料"),
+        ("pause", "停止派新工作"), ("unpause", "恢復派工"), ("wake", "立刻看一次"), ("dump", "完整流程資料"), ("stats", "各規則觸發次數與工作目錄占用時間"),
         ("register", "向 Restate 註冊目前版本"), ("watch", "檢查輪詢是否停住"), ("doctor", "檢查所有連線"),
         ("rebuild", "流程資料遺失後，依 GitHub 粗略重建"),
     ):  # fmt: skip
@@ -91,6 +91,10 @@ def main(argv):
         return json.dumps(call("control", {"op": "preview", "issue": issue}))
     if args.op == "dump":
         return json.dumps(call("dump"), ensure_ascii=False, indent=2)
+    if args.op == "stats":
+        from flow import rules, stats
+
+        return stats.show({**rules.project(), **call("dump")["project"]})
     if args.op == "register":
         uri = c["restate"].get("service", "http://127.0.0.1:9080")
         row = http_json(admin, "POST", "/deployments", {"uri": uri, "force": False})

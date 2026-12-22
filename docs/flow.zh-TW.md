@@ -11,6 +11,7 @@ GitHub 保存業務事實，Restate 保存流程走到哪裡。規劃機決定�
 | `flow/spec.py` | 兩機 | 批次、扣住、決議與批次留言的格式 |
 | `flow/score.py` | 規劃機 | 評分帳號內執行模型，沒有其他權限 |
 | `flow/agent.py` | 實作機 | coordinator 回報與遠端固定操作 |
+| `flow/stats.py` | 規劃機 | 規則清單與計數，不影響派工 |
 | `flow/ctl.py`、`flow/recover.py` | 規劃機 | `flowctl` 與資料遺失後的粗略重建 |
 
 `board.py`、`deps.py`、`checkout.py`、`paseo.py`、`preview.py`、`issues.py`、`pulls.py`、`protocol.py`、`state.py` 與舊版共用。`dispatcher.py`、`gate.py` 只屬於舊版，切換完成後退役。
@@ -73,6 +74,7 @@ ssh -i <派工私鑰> <實作機> bash
 | `sudo flowctl pause` / `unpause` | 停止或恢復派工。暫停時仍收回報、分析與看 Review |
 | `sudo flowctl preview <單號>` / `preview stop` | 走查原型。通道與舊版相同，使用實作機的 4200 |
 | `sudo flowctl dump` | 完整流程資料，含執行識別 |
+| `sudo flowctl stats` | 每條規則觸發幾次、工作目錄的占用時間 |
 | `sudo flowctl wake` | 立刻看一次，不等下一分鐘 |
 
 需要決定時，工作單會指派給擁有者並寄信。信內連結的留言附有決議格式：
@@ -86,6 +88,22 @@ ssh -i <派工私鑰> <實作機> bash
 - `release` 只解除列出的扣住，其他扣住繼續有效。
 - `continue` 依現況繼續，`redo` 用新的分支重做。原 PR 仍開著時不會重做，請先關閉。
 - 要改需求時，先更新工作單，再留決議。
+
+### 觸發計數
+
+`flowctl stats` 列出所有規則，沒發生過的顯示 0。跑完一兩批後，「一般規則」裡一直是 0 的可以考慮拿掉。「保護用」是當機、漏報和冒充的防線，0 次是正常的，不要因此刪除。
+
+工作目錄的占用時間用來判斷要不要做平行開發：大多在「使用中」才值得，大多「空著，等 Ifan」則先減輕審查。資料遺失後重建時，計數從零開始。
+
+### Restate UI
+
+平常用不到。某張單卡住、`flowctl status` 看不出原因時，從自己的電腦開通道：
+
+```bash
+ssh -N -L 9070:/var/lib/stds-restate/stds/admin.sock <可用 root 登入的規劃機>
+```
+
+再開 http://localhost:9070 。State 是目前資料，Invocations 是執行紀錄。主流程的紀錄留 1 小時，分析留 1 天。從這裡可以取消執行和改寫狀態，只看不要改，也不要轉到對外的連接埠。用完關掉通道。
 
 ### 批次單
 

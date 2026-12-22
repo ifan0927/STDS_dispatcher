@@ -8,7 +8,7 @@ and leaves the issue where it was, so the next wake-up tries again.
 import json
 from datetime import datetime, timedelta, timezone
 
-from flow import impact, spec
+from flow import impact, spec, stats
 
 TAIPEI = timezone(timedelta(hours=8))
 TERMINAL = ("done", "cancelled")
@@ -42,6 +42,9 @@ def project():
         "weekly": [],
         "week": None,
         "faults": {},
+        "stats": {},
+        "use": {},
+        "use_now": None,
         "last_tick": 0,
         "tick_error": None,
     }
@@ -128,6 +131,7 @@ class Engine:
             await self.guard(f"assign #{n}", self.assignment, self.items[n])
         for m in self.mail:
             await self.fx("mail", **m)
+        stats.use(self.p, self.items, self.f["agent"], self.now)
         self.p["last_tick"] = self.now
         old = self.now - 60 * 86400
         self.p["notices"] = {k: at for k, at in self.p["notices"].items() if at > old}
@@ -163,7 +167,13 @@ class Engine:
         """
         if key not in self.p["notices"]:
             self.p["notices"][key] = self.now
+            kind = key.partition("-")[0]
+            if kind != "ask":
+                self.hit(kind)
             self.mail.append({"key": key, "n": n, "subject": subject, "lines": lines, "legacy": legacy})
+
+    def hit(self, name):
+        stats.hit(self.p, name, self.now)
 
     def row(self, n):
         return self.f["issues"].get(str(n))
@@ -215,12 +225,15 @@ class Engine:
 
     # Questions and decisions
 
-    async def ask(self, item, why, title, lines, *, keys=(), block=True, unknown=False, private=()):
+    async def ask(
+        self, item, why, title, lines, *, keys=(), block=True, unknown=False, private=(), rule=None
+    ):
         """Put one question on the issue and mail it. private lines go into the mail only."""
         n = item["n"]
         ticket = spec.sha([n, why, item["attempt"], item["asks"], list(keys)])[:10]
         url = await self.fx("question", n=n, ticket=ticket, title=title, lines=lines, keys=list(keys))
         item["asks"] += 1
+        self.hit("ask-" + (rule or why))
         self.p["tickets"][ticket] = {"issue": n, "keys": list(keys), "block": block, "unknown": unknown}
         if block:
             if item["phase"] != "owner":
@@ -236,11 +249,13 @@ class Engine:
             for h in list(row["holds"]):
                 if (h["ticket"], h["key"]) in freed:
                     await self.fx("unhold", n=int(n), key=h["key"])
+                    self.hit("unhold")
                     row["holds"].remove(h)
         for item in self.items.values():
             for key, ticket in list(item["stops"].items()):
                 if (ticket, key) in freed:
                     del item["stops"][key]
+                    self.hit("unhold")
         for ticket, t in list(self.p["tickets"].items()):
             ds = given.get(ticket) or []
             t["keys"] = [k for k in t["keys"] if (ticket, k) not in freed]
@@ -258,6 +273,7 @@ class Engine:
         why = item["why"]
         if d["result"] == "redo":
             await self.redo(item)
+            self.hit("redo")
             return
         back = item["back"]
         item.update(why=None, ticket=None, reason=None, back=None)
@@ -270,6 +286,7 @@ class Engine:
             )
         elif why == "proof":
             item["phase"] = "done"
+            self.hit("done")
         elif why in ("untrusted", "closed-issue"):
             row = self.row(item["n"])
             item.update(phase=back, spec=row["digest"], respec=bool(item["run"]))
@@ -365,6 +382,7 @@ class Engine:
                     ["額度恢復後會自動重評。期間不派新工作。"],
                 )  # fmt: skip
             await self.analyse(item, QUOTA_RETRY)
+            self.hit("quota-wait")
             return
         done, notify, reasons = "照原流程", r["notify"], list(r["hard"])
         if r["status"] == "unclear":
@@ -407,6 +425,7 @@ class Engine:
         if ev.get("report"):
             await self.fx("ack", id=ev["report"])
         item.update(result=None, quota_since=None)
+        self.count(r, ev, answer)
         if ev["type"] != "ask" and not notify and r["total"]:
             others = "、".join(f"#{a['issue']}" for a in r["affected"]) or "沒有其他單"
             self.p["weekly"].append({"n": n, "text": f"{summary}（{r['total']} 分，影響 {others}）"})
@@ -419,6 +438,23 @@ class Engine:
             item.update(phase="owner", why=why, ticket=ticket, reason=title)
         else:
             await self.settle(item, ev)
+
+    def count(self, r, ev, answer):
+        """Counted only after every effect succeeded, so a repeated conclusion counts once."""
+        ticket = self.p["tickets"].get(ev["key"][:10]) or {}
+        rules = {
+            "impact-missing": r["missing"],
+            "impact-unclear": r["status"] == "unclear",
+            "impact-hard": r["hard"],
+            "impact-score": r["total"] is not None and (r["total"] >= r["threshold"] or 3 in r["axes"]),
+            "impact-zero": not r["notify"] and r["total"] == 0,
+            "impact-low": not r["notify"] and r["total"],
+            "ask-ask": ev["type"] == "ask" and not answer,
+            "answer": answer,
+            "described": ev["type"] == "described",
+        }
+        for name in [k for k, v in rules.items() if v] + ["hold"] * len(ticket.get("keys", [])):
+            self.hit(name)
 
     async def restrain(self, source, ticket, affected):
         """Hold what has not started on GitHub. Stop started work here, without touching its text."""
@@ -448,20 +484,23 @@ class Engine:
             item.update(phase="gate", gate=ev["gate"], since=item["event_at"])
         elif kind == "gate-ok":
             item["passed"] = item["gate"]
+            self.hit("gate-" + item["gate"])
             self.queue(item, "approved", gate=item["gate"], pr=item["pr"], review=ev["review"])
         elif kind == "described":
             item["phase"] = "ci"
         elif kind == "closed":
             await self.redo(item)
+            self.hit("closed")
         elif kind == "cancel":
             item["phase"] = "cancelled"
+            self.hit("cancel")
             if self.p["owner"] == item["n"]:
                 self.p["owner"] = None
         elif kind == "fail":
             await self.ask(
                 item, "rescue", f"#{item['n']} 的實作端回報無法完成",
                 ["原因在信件中。`continue` 會請原 session 依你的留言繼續，`redo` 用新的分支重做。"],
-                private=["原因：" + (ev.get("reason") or "未提供")],
+                private=["原因：" + (ev.get("reason") or "未提供")], rule="fail",
             )  # fmt: skip
 
     # What GitHub shows for each issue
@@ -649,6 +688,7 @@ class Engine:
         )
         if good and p["proof"]:
             item.update(phase="done", merged_since=None, reason=None)
+            self.hit("done")
             return
         if good:
             item["merged_since"] = item["merged_since"] or self.now
@@ -678,11 +718,16 @@ class Engine:
                     "rescue",
                     f"#{n} 的執行紀錄不見了",
                     ["請在實作機確認現場。`redo` 用新的分支重做。"],
+                    rule="lost",
                 )
             return
         if run.get("lost") and item["phase"] == "running":
             await self.ask(
-                item, "rescue", f"#{n} 的 coordinator session 不見了", ["請在實作機確認現場。"]
+                item,
+                "rescue",
+                f"#{n} 的 coordinator session 不見了",
+                ["請在實作機確認現場。"],
+                rule="lost",
             )
             return
         if not agent["quiet"]:
@@ -719,7 +764,11 @@ class Engine:
                 await self.begin(item, "cancel" if closed else "closed", pr=p["number"])
             elif item["reminded"]:
                 await self.ask(
-                    item, "rescue", f"#{n} 提醒後仍沒有回報", ["`continue` 會請原 session 再試一次。"]
+                    item,
+                    "rescue",
+                    f"#{n} 提醒後仍沒有回報",
+                    ["`continue` 會請原 session 再試一次。"],
+                    rule="silent",
                 )
             elif not self.p["paused"]:
                 item["reminded"] = True
@@ -836,11 +885,15 @@ class Engine:
             item["call"] = None
             await self.ask(
                 item, "rescue", f"#{item['n']} 是否已送達實作端無法確定",
-                ["系統保留工作目錄，沒有重送。請在實作機確認後再決定。"], private=["狀況：" + got["unsure"]],
+                ["系統保留工作目錄，沒有重送。請在實作機確認後再決定。"], private=["狀況：" + got["unsure"]], rule="unsure",
             )  # fmt: skip
             return
         item["call"] = None
         item["turn"] = got["turn"]
+        if call["op"] == "start":
+            self.hit("start")
+        elif call["kind"] != "approved":
+            self.hit("resume-" + call["kind"])
         if call["op"] == "start":
             item.update(branch=got["branch"], agent=got["agent"])
         else:
@@ -874,6 +927,7 @@ class Engine:
                 got = await self.fx("preview_start", run=item["run"])
                 if not got.get("refused"):
                     self.p.update(preview={"n": request, "since": self.now}, preview_request=None)
+                    self.hit("preview")
 
     # The owner's inbox
 
@@ -911,7 +965,7 @@ class Engine:
 def snapshot(p, items):
     """Compare two states without the fields that change on every wake-up."""
     return json.dumps(
-        [{k: v for k, v in p.items() if k not in ("last_tick", "faults")}, items],
+        [{k: v for k, v in p.items() if k not in ("last_tick", "faults", "use", "use_now")}, items],
         sort_keys=True,
         default=str,
     )

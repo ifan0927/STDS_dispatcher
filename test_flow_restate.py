@@ -255,6 +255,19 @@ class Flow(Acceptance):
         self.running(100)
         self.assertEqual(spec.holds(self.body(100)), [])
         self.assertEqual(self.started(101), 0)
+        p = self.s.request("dump")["project"]
+        count = {k: v[0] for k, v in p["stats"].items()}
+        expected = {
+            "start": 4,
+            "impact-hard": 1,
+            "impact-score": 1,
+            "impact-zero": 2,
+            "hold": 1,
+            "unhold": 1,
+            "done": 2,
+        }
+        self.assertEqual(count, expected)
+        self.assertGreater(p["use"]["work"], 0)
 
     def test_02_two_holds_are_released_one_by_one(self):
         self.issue(98)

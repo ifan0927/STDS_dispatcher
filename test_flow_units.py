@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -13,7 +14,7 @@ from unittest.mock import Mock, patch
 
 import flowsim
 from flow import agent as host
-from flow import impact, rules, spec
+from flow import impact, rules, spec, stats
 from flow.hub import App, edited_only_by, neutral, public, reply
 from target import APP, BOT, OWNER
 
@@ -386,6 +387,42 @@ class Runner(unittest.TestCase):
                 f"cat >/dev/null; echo '{json.dumps({'structured_output': {'points': points}})}'",
             )
         self.assertEqual([p["file"] for p in got["ok"]["points"]], ["README.md"])
+
+
+class Stats(unittest.TestCase):
+    def test_every_counted_rule_is_listed_and_every_listed_rule_is_counted(self):
+        text = Path(rules.__file__).read_text()
+        names = set(re.findall(r'self\.hit\("([\w-]+)"\)', text))
+        names |= {"resume-" + k for k in host.RESUME if k != "approved"} | {
+            "gate-tests",
+            "gate-prototype",
+        }
+        names |= {m for m in re.findall(r'f"([a-z]+)-\{', text) if m not in ("ask",)}
+        body = text[text.index("def count(") : text.index("async def restrain")]
+        names |= set(re.findall(r'"([a-z]+(?:-[a-z]+)?)": ', body)) | {"hold"}
+        for call in re.findall(r"self\.ask\((.*?)\n\s*\)", text, re.S):
+            rule = re.search(r'rule="([\w-]+)"', call) or re.search(r'item,\s*"([\w-]+)"', call)
+            names.add("ask-" + rule[1])
+        self.assertEqual(names, {**stats.FLOW, **stats.GUARD}.keys())
+        self.assertFalse(stats.FLOW.keys() & stats.GUARD.keys())
+
+    def test_checkout_time(self):
+        p, items = rules.project(), {}
+
+        def look(at, **change):
+            p.update(change)
+            stats.use(p, items, True, at)
+            p["last_tick"] = at
+
+        look(1000, paused=False, owner=99)
+        look(1060, owner=None)
+        items[99] = {"phase": "review"}
+        look(1120)
+        look(1180)
+        look(9000)  # the host was down
+        self.assertEqual(p["use"], {"work": 60, "empty": 60, "owner": 60})
+        self.assertIn("33%  使用中", stats.show(p))
+        self.assertIn("    0  —            漏報", stats.show(p).replace("漏報，提醒一次", "漏報"))
 
 
 class Weekly(unittest.TestCase):
