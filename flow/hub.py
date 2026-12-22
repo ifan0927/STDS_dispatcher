@@ -420,33 +420,6 @@ class Hub:
     def unhold(self, n, key):
         self._edit(n, lambda body: spec.drop_hold(body, key))
 
-    def revise(self, patches, specs):
-        """Check the whole set against the analysed versions before the first write."""
-        todo = {}
-        for p in patches:
-            todo.setdefault(p["issue"], []).append(p)
-        final = {}
-        for n, rows in todo.items():
-            issue = self.gh.issue(n)
-            if not issue or issue["state"] != "open":
-                return {"conflict": f"#{n} 已關閉"}
-            body = issue["body"].replace("\r\n", "\n")
-            new = body
-            for p in rows:
-                new = spec.replace_section(new, p["section"], p["replacement"])
-            same = spec.sections(body).keys() == spec.sections(new).keys()
-            if spec.digest(issue["title"], new) == spec.digest(issue["title"], body):
-                final[n] = None  # a repeated step already wrote it
-            elif spec.digest(issue["title"], body) != specs[str(n)] or not same:
-                return {"conflict": f"#{n}"}
-            else:
-                final[n] = new
-        digests = {}
-        for n, new in final.items():
-            row = self._edit(n, lambda body, new=new: body if new is None else new)
-            digests[str(n)] = spec.digest(row["title"], row["body"])
-        return {"digests": digests}
-
     def assign(self, n, on):
         self.gh.assign(n, on)
 
@@ -530,7 +503,6 @@ class Hub:
             "data": data,
             "settings": c,
             "hard": impact.program_rules(event, files, issues, c),
-            "specs": {k: spec.digest(r["title"], r["body"]) for k, r in issues.items()},
         }
 
 

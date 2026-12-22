@@ -380,34 +380,22 @@ class Flow(Acceptance):
         self.wait(127, "等 CI")
         self.assertEqual(len(self.mails("127")), 0)
 
-    def test_07_a_patch_outside_the_list_writes_nothing(self):
-        for n in (99, 97):
-            self.issue(n)
+    def test_07_a_low_score_passes_without_touching_any_issue(self):
+        self.issue(99)
         self.issue(100, "Depends-on: #99 merged")
-        self.batch(99, 97, 100)
-        touch = {
-            "scores": {"change": 1},
-            "affected": [{"issue": 100, "sections": ["參考", "大小"], "reason": "引用"}],
-        }
-        self.both(99, **touch)
-        self.both(97, **touch)
-        good = {"issue": 100, "section": "參考", "replacement": "見 `docs/rules/leasing.md`。"}
-        bad = {"issue": 100, "section": "驗收條件", "replacement": "- [ ] 新增"}
-        with self.w.open() as w:
-            w["scores"]["revise"] = {"ok": {"patches": [good, bad]}}
+        self.batch(99, 100)
+        touch = {"issue": 100, "sections": ["參考"], "reason": "引用"}
+        self.both(99, scores={"change": 1, "breadth": 1}, affected=[touch])
         text = self.body(100)
         self.go()
-        self.deliver(99)
-        self.s.until(lambda: self.mails("#99 的影響需要你決定"))
-        self.assertEqual(self.body(100).replace("Hold", "").count("leasing.md"), 0)
-        self.assertEqual(spec.digest("", text), spec.digest("", self.body(100)))
-        with self.w.open() as w:
-            w["scores"]["revise"] = {"ok": {"patches": [good]}}
-        self.deliver(97)
-        self.s.until(lambda: "leasing.md" in self.body(100))
-        self.wait(97, "等 CI")
-        self.assertIn("已更新 #100「參考」", "".join(self.comments(900)))
-        self.assertFalse(self.mails("#97"))
+        pr = self.deliver(99)
+        self.wait(99, "等 CI")
+        self.assertEqual(self.body(100), text)
+        self.assertFalse(self.log("edit "))
+        self.assertFalse(self.mails())
+        self.assertIn("影響 #100", self.s.request("dump")["project"]["weekly"][0]["text"])
+        self.approve(pr, 99)
+        self.running(100)
 
     def test_08_prototype_waits_for_every_backend(self):
         self.issue(98, "Resume-after: #100 merged", "Resume-after: #101 merged", title="設施（原型走查）")

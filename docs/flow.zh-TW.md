@@ -6,7 +6,7 @@ GitHub 保存業務事實，Restate 保存流程走到哪裡。規劃機決定�
 |---|---|---|
 | `flow/rules.py` | 規劃機 | 狀態機：哪個事件可以轉移、下一張是誰 |
 | `flow/service.py` | 規劃機 | Restate 的 `Project`、`Impact`、`Legacy` |
-| `flow/impact.py` | 規劃機 | 評分題目、硬規則、合併兩家分數、修訂檢查 |
+| `flow/impact.py` | 規劃機 | 評分題目、硬規則、合併兩家分數 |
 | `flow/hub.py` | 規劃機 | 讀 GitHub、寫 GitHub、呼叫實作機、寄信 |
 | `flow/spec.py` | 兩機 | 批次、扣住、決議與批次留言的格式 |
 | `flow/score.py` | 規劃機 | 評分帳號內執行模型，沒有其他權限 |
@@ -99,6 +99,8 @@ ssh -i <派工私鑰> <實作機> bash
 ```
 
 ### 評分設定
+
+未達閾值也沒碰到硬規則時直接放行，列進每週一的摘要信。系統不會自動改寫工作單，只增減 `Hold:` 行。
 
 目標 repo 的 `.github/stds-dispatch.toml`，每次分析都重新讀取。沒有這個檔案時使用 `flow/impact.py` 的預設值，欄位寫錯時停下來通知。
 

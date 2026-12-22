@@ -381,10 +381,6 @@ class SimEnv:
                 return w["scores"].get("legacy") or {
                     "ok": {"points": [{"text": "舊系統不分大小寫", "file": "a.php", "line": 3}]}
                 }
-        if schema is impact.REVISE_SCHEMA:
-            with self.world.open() as w:
-                w["asked"].append(["revise", vendor])
-                return w["scores"].get("revise") or {"ok": {"patches": []}}
         with self.world.open() as w:
             n = str(data["event"]["n"])
             w["asked"].append([n, vendor, data["event"]["type"]])

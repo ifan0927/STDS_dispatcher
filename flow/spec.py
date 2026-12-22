@@ -1,4 +1,4 @@
-"""The text formats on GitHub: batches, holds, decisions, sections and the per-issue batch comment."""
+"""The text formats on GitHub: batches, holds, decisions and the per-issue batch comment."""
 
 import hashlib
 import json
@@ -54,7 +54,7 @@ def batch(body):
     return members
 
 
-# Sections and holds
+# Holds
 
 
 def _walk(body):
@@ -137,33 +137,6 @@ def drop_hold(body, key):
         if s == "相依" and (m := _HOLD.fullmatch(line.strip())) and m[1] == key
     }
     return "\n".join(line for i, line in enumerate(body.splitlines()) if i not in gone) + "\n"
-
-
-def sections(body):
-    """Map each level-2 heading to (start, end) line numbers of its content."""
-    rows = (body or "").splitlines()
-    marks = [
-        (i, m[1].rstrip("# \t").rstrip(":："))
-        for i, line, s in _walk(body)
-        if s is None and (m := re.match(r"^ {0,3}##[ \t]+(.*)$", line))
-    ]
-    result = {}
-    for at, (i, name) in enumerate(marks):
-        end = marks[at + 1][0] if at + 1 < len(marks) else len(rows)
-        # A duplicated heading cannot be addressed safely.
-        result[name] = None if name in result else (i + 1, end)
-    return result
-
-
-def replace_section(body, name, text):
-    span = sections(body).get(name)
-    if not span:
-        raise ValueError(f"找不到唯一的「{name}」段落")
-    rows = body.splitlines()
-    return (
-        "\n".join([*rows[: span[0]], "", *text.strip().splitlines(), "", *rows[span[1] :]]).rstrip()
-        + "\n"
-    )
 
 
 # Questions and decisions

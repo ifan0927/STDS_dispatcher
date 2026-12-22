@@ -373,19 +373,6 @@ class Engine:
             reasons.append("缺評：" + "、".join(r["missing"]))
         if r["total"] is not None and (r["total"] >= r["threshold"] or 3 in r["axes"]):
             reasons.append(f"影響 {r['total']} 分（閾值 {r['threshold']}）")
-        if not notify and r.get("patch_error"):
-            notify = True
-            reasons.append("自動修訂未通過檢查：" + r["patch_error"])
-        if not notify and r["patches"]:
-            wrote = await self.fx("revise", patches=r["patches"], specs=r["specs"])
-            if wrote.get("conflict"):
-                notify = True
-                reasons.append("自動修訂時工作單已改版：" + wrote["conflict"])
-            else:
-                for n2, digest in wrote["digests"].items():
-                    if int(n2) in self.items:
-                        self.items[int(n2)]["spec"] = digest
-                done = "已更新 " + "、".join(f"#{p['issue']}「{p['section']}」" for p in r["patches"])
         answer = r["answer"] if ev["type"] == "ask" and not notify and r["total"] == 0 else None
         block, comment, ticket = False, None, ev["key"][:10]
         summary = next((s["summary"] for s in r["sheets"].values()), "")
@@ -421,7 +408,8 @@ class Engine:
             await self.fx("ack", id=ev["report"])
         item.update(result=None, quota_since=None)
         if ev["type"] != "ask" and not notify and r["total"]:
-            self.p["weekly"].append({"n": n, "text": f"{summary}（{r['total']} 分，{done}）"})
+            others = "、".join(f"#{a['issue']}" for a in r["affected"]) or "沒有其他單"
+            self.p["weekly"].append({"n": n, "text": f"{summary}（{r['total']} 分，影響 {others}）"})
         if ev["type"] in ("pr", "described", "late"):
             item["analysed"] = {"head": ev["head"], "body": ev["body"]}
         if answer:
@@ -915,7 +903,7 @@ class Engine:
             rows, self.p["weekly"], self.p["week"] = self.p["weekly"], [], week
             if rows:
                 self.notice(
-                    f"weekly-{week}", None, f"上週自動處理的 {len(rows)} 項影響",
+                    f"weekly-{week}", None, f"上週直接放行的 {len(rows)} 項低分影響",
                     [f"#{r['n']}：{r['text']}" for r in rows],
                 )  # fmt: skip
 

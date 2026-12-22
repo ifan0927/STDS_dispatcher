@@ -300,7 +300,7 @@ async def run(ctx: WorkflowContext, order: dict) -> dict:
         result = {
             "event": event["key"], "n": event["n"], "status": "incomplete", "notify": True, "missing": list(impact.VENDORS),
             "hard": ["無法備齊分析材料：" + str(exc)[:200]], "sheets": {}, "affected": known_targets(event),
-            "axes": None, "total": None, "threshold": impact.DEFAULTS["threshold"], "answer": None, "patches": [], "commit": "",
+            "axes": None, "total": None, "threshold": impact.DEFAULTS["threshold"], "answer": None, "commit": "",
         }  # fmt: skip
     ctx.object_send(concluded, order["repo_key"], result)
     return {"event": event["key"], "status": result["status"]}
@@ -345,28 +345,7 @@ async def score(ctx, event, got):
             return {"event": event["key"], "n": event["n"], "status": "quota"}
         if "ok" in answer:
             sheets[vendor] = answer["ok"]
-    result = impact.combine(sheets, data, got["hard"], c)
-    pairs = impact.allowed(result, data, c)
-    if not result["notify"] and result["total"] and pairs:
-        result["specs"] = got["specs"]
-        ask = {
-            "reason": [s["summary"] for s in sheets.values()]
-            + [f["ref"] for f in event.get("findings") or []],
-            "allowed": [{"issue": n, "section": s} for n, s in pairs],
-            "issues": {str(n): data["issues"][str(n)] for n, _ in pairs},
-            "docs": data["docs"],
-        }
-        answer = await model(
-            ctx, "revise", c["reviser"], impact.revise_prompt(ask), impact.REVISE_SCHEMA,
-            lambda o: impact.check_patches(o, pairs),
-        )  # fmt: skip
-        if answer.get("quota"):
-            return {"event": event["key"], "n": event["n"], "status": "quota"}
-        if "ok" in answer:
-            result["patches"] = answer["ok"]
-        else:
-            result["patch_error"] = answer.get("bad", "沒有結果")
-    return result
+    return impact.combine(sheets, data, got["hard"], c)
 
 
 @old_system.main()

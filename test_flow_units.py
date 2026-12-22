@@ -176,25 +176,12 @@ class Impact(unittest.TestCase):
         ):
             self.assertIsNone(self.score({"answer": clause}, {"answer": other}, **ask)[0]["answer"])
 
-    def test_patches_are_all_or_nothing(self):
-        pairs = [[100, "參考"]]
-        good = {"issue": 100, "section": "參考", "replacement": "見 docs/a.md"}
-        self.assertEqual(impact.check_patches({"patches": [good]}, pairs), [good])
-        for text in ("# 標題", " ## 驗收條件", "> ## x", "標題\n===", "- [ ] 新增", "1. [x] y", "Hold: x", "Depends-on: #1 merged",
-                     "<!-- x -->", "```\n## x\n```", ""):  # fmt: skip
-            with self.assertRaises(ValueError, msg=text):
-                impact.check_patches({"patches": [good, {**good, "replacement": text}]}, pairs)
-            with self.assertRaises(ValueError, msg=text):
-                impact.check_patches({"patches": [{**good, "replacement": text}]}, pairs)
-
     def test_settings_come_from_the_repository_and_fail_closed(self):
         self.assertEqual(impact.settings("threshold = 6")["threshold"], 6)
         for bad in (
             "threshold = 0",
             "treshold = 4",
             'threshold = "4"',
-            'revisable = ["驗收條件"]',
-            'reviser = "x"',
         ):
             with self.assertRaises(ValueError):
                 impact.settings(bad)
@@ -213,7 +200,7 @@ class Impact(unittest.TestCase):
                 walk(x)
 
         walk(impact.SCORE_SCHEMA)
-        walk(impact.REVISE_SCHEMA)
+        walk(impact.LEGACY_SCHEMA)
 
 
 class Host(unittest.TestCase):
@@ -414,7 +401,7 @@ class Weekly(unittest.TestCase):
         at("2026-12-27T12:00:00+08:00")
         p["weekly"].append({"n": 99, "text": "x"})
         self.assertEqual(at("2026-12-28T08:59:00+08:00"), [])
-        self.assertEqual(at("2026-12-28T09:00:00+08:00"), ["上週自動處理的 1 項影響"])
+        self.assertEqual(at("2026-12-28T09:00:00+08:00"), ["上週直接放行的 1 項低分影響"])
         self.assertEqual(at("2026-12-28T09:01:00+08:00"), [])
 
 
