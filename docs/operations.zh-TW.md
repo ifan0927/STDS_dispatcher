@@ -47,6 +47,12 @@ journalctl --user -u stds-dispatcher.service -n 30 --no-pager
 
 想立刻跑一輪可用 `Q tick`。每次執行都會取得同一把鎖。新分支從快轉後的 dev 建立，名稱為 `issue/<單號>-<run 前 8 碼>`。第一次推送用預期遠端不存在的空租約，若同名遠端分支已存在就拒絕，無法覆寫它。核對 SHA 後才啟動新 coordinator。
 
+### 通知擁有者
+
+label 變更不會產生 GitHub 通知，所以進入 needs-owner、in-review 或 failed 時，程式會把 issue 指派給擁有者，離開時取消。從審閱變成失敗會重新指派，再通知一次。needs-planning 由規劃端通知，不指派。指派失敗不影響派工，下一輪會重試。
+
+擁有者在 GitHub 手機 app 開啟 Assigned 推播即可，指派給自己的 issue 就是待辦清單。
+
 ### 暫停、維護與救援
 
 - `Q pause` 停止取新單和續派。當前工作繼續，輪詢仍接收回報、更新 CI、Review、狀態和決議。完全停止輪詢可用 `systemctl --user disable --now stds-dispatcher.timer`，這不會終止目前的 agent。升級前先停止 timer、等當輪結束，再重跑安裝。

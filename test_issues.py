@@ -153,6 +153,17 @@ class IssueTests(unittest.TestCase):
         self.assertEqual(self.api.delete.call_count, 1)
         self.assertEqual(self.api.post.call_count, 1)
 
+    def test_assignment_checks_the_result(self):
+        self.api.post.return_value = {"assignees": [{"login": OWNER}]}
+        self.api.assign(97, True)
+        self.api.post.assert_called_once_with("issues/97/assignees", {"assignees": [OWNER]})
+        self.api.delete.return_value = {"assignees": []}
+        self.api.assign(97, False)
+        self.api.delete.assert_called_once_with("issues/97/assignees", {"assignees": [OWNER]})
+        self.api.post.return_value = {"assignees": []}
+        with self.assertRaises(RuntimeError):
+            self.api.assign(97, True)
+
     def test_full_edit_history_and_big_ids(self):
         stamp = "2026-12-22T00:00:00Z"
         owner_edit = dict(editor={"login": OWNER}, deletedAt=None)

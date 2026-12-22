@@ -29,6 +29,10 @@ class Host:
         self.pulls = {}
         self.reviews_by_pr = {}
         self.proofs = set()
+        self.assigned = []
+
+    def assign(self, n, on):
+        self.assigned.append((n, on))
 
     def add(self, n, title="Example", ready=True):
         self.rows[n] = dict(

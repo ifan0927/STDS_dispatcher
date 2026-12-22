@@ -236,6 +236,66 @@ class Flow(unittest.TestCase):
         self.assertIsNone(self.tick())
         self.assertEqual(r["phase"], "owner")
 
+    def test_owner_is_assigned_only_on_their_turn(self):
+        r = self.start(title="原型走查")
+        self.assertEqual(self.g.assigned, [])
+        n = self.pr(r, "prototype")
+        self.tick()
+        self.assertEqual(self.g.assigned, [(103, True)])
+        self.approve(n, "fix", state="CHANGES_REQUESTED")
+        self.tick()
+        self.assertEqual(self.g.assigned[1:], [(103, False)])
+        self.pr(r, "prototype")
+        self.assertEqual(self.g.assigned[2:], [(103, True)])
+
+    def test_review_failure_notifies_again_and_merge_clears(self):
+        for merged_by, expected in ((OWNER, [False]), (BOT, [False, True])):
+            self.setUp()
+            r = self.start()
+            n = self.pr(r)
+            self.assertEqual(self.g.assigned, [])
+            self.g.check = {"status": "green"}
+            self.tick()
+            self.assertEqual(self.g.assigned, [(103, True)])
+            self.approve(n, "", state="APPROVED")
+            self.g.pulls[n].update(state="merged", by=merged_by)
+            self.g.rows[103]["state"] = "closed"
+            self.g.proofs.add(103)
+            self.tick()
+            self.tick()
+            self.assertEqual([on for _, on in self.g.assigned[1:]], expected)
+
+    def test_planning_question_does_not_assign(self):
+        self.ask(self.start())
+        self.tick()
+        self.assertEqual(self.g.assigned, [])
+
+    def test_failed_assignment_never_stops_the_run_and_is_retried(self):
+        works, self.g.assign = self.g.assign, Mock(side_effect=RuntimeError("down"))
+        r = self.start(title="原型走查")
+        self.pr(r, "prototype")
+        self.assertEqual(r["phase"], "owner")
+        self.assertIn("needs-owner", self.g.rows[103]["labels"])
+        self.g.assign = works
+        self.tick()
+        self.assertEqual(self.g.assigned, [(103, True)])
+
+    def test_failed_unassignment_is_retried_after_the_merge(self):
+        r = self.start()
+        n = self.pr(r)
+        self.g.check = {"status": "green"}
+        self.tick()
+        self.approve(n, "", state="APPROVED")
+        self.g.pulls[n].update(state="merged", by=OWNER)
+        self.g.rows[103]["state"] = "closed"
+        self.g.proofs.add(103)
+        works, self.g.assign = self.g.assign, Mock(side_effect=RuntimeError("down"))
+        self.tick()
+        self.assertEqual(r["phase"], "done")
+        self.g.assign = works
+        self.tick()
+        self.assertEqual(self.g.assigned[-1], (103, False))
+
     def test_cap_two_ci_and_review(self):
         first = self.start(101)
         self.pr(first)

@@ -1,4 +1,4 @@
-"""STDS issue data and the two permitted issue mutations: labels and comments."""
+"""STDS issue data and the permitted issue mutations: labels, comments and the owner as assignee."""
 
 from datetime import datetime
 
@@ -247,6 +247,13 @@ class Issues:
                 _require(current and name not in current["labels"], "Cannot remove label")
         if add:
             self.post(path, {"labels": sorted(add)})
+
+    def assign(self, n, on):
+        """GitHub ignores an assignee it does not accept, so check the result."""
+        change = self.post if on else self.delete
+        row = change(f"issues/{n}/assignees", {"assignees": [OWNER]}) or {}
+        found = OWNER in [_login(user) for user in row.get("assignees") or []]
+        _require(found is on, "Assignee not updated")
 
     def comments(self, n):
         records = [
