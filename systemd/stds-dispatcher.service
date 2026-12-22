@@ -1,0 +1,10 @@
+[Unit]
+Description=STDS dispatch poll
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/stds-dispatcher/environment
+ExecStart=%h/.local/bin/Q tick
+UMask=0077
+TimeoutStartSec=5min

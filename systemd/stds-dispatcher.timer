@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll the STDS queue once per minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=2s
+Persistent=true
+Unit=stds-dispatcher.service
+
+[Install]
+WantedBy=timers.target
