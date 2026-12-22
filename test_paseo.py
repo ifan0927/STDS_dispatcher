@@ -232,6 +232,20 @@ class PaseoTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.client.quiet(self.run_data)
 
+    def test_failed_turn_is_stopped_but_its_background_work_is_not(self):
+        self.assertFalse(self.client.errored(self.run_data))
+        self.rows += [row(CHILD, parent=ROOT, status="error")]
+        self.assertTrue(self.client.quiet(self.run_data))
+        self.assertTrue(self.client.quiet())
+        self.assertFalse(self.client.errored(self.run_data))  # only the coordinator counts
+        self.rows[0]["status"] = "error"
+        self.assertTrue(self.client.quiet(self.run_data))
+        self.assertTrue(self.client.errored(self.run_data))
+        self.rows[1]["backgroundWork"] = {"count": 1, "runningCount": 1}
+        self.assertFalse(self.client.quiet(self.run_data))
+        self.rows = [row(status="initializing")]
+        self.assertFalse(self.client.quiet(self.run_data))
+
     def test_shape_changes_do_not_free_checkout(self):
         old = row()
         del old["waitingOn"]

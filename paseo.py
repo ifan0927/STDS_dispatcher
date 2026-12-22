@@ -10,7 +10,8 @@ from pathlib import Path
 
 _PARENT = "paseo.parent-agent-id"
 _FULL_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
-_STOPPED = {"idle", "closed"}
+# "error" means the last turn failed, for example on a usage limit. No turn is running.
+_STOPPED = {"idle", "closed", "error"}
 
 
 def _require(condition, message):
@@ -103,6 +104,11 @@ class Paseo:
 
     def find(self, run):
         return self._matches(run, self._agents())
+
+    def errored(self, run):
+        """Whether the coordinator's last turn failed. Never relay the provider message."""
+        agents = self._agents()
+        return agents[self._coordinator(run, agents)].get("status") == "error"
 
     def _coordinator(self, run, agents):
         key = _full_id(run.get("agent"))

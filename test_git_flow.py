@@ -97,6 +97,7 @@ class Sessions:
         self.opened = {}
         self.resumed = []
         self.busy = None
+        self.errors = set()
 
     def start(self, run):
         key = run["id"]
@@ -114,6 +115,9 @@ class Sessions:
 
     def quiet(self, run=None):
         return self.busy is None
+
+    def errored(self, run):
+        return run["id"] in self.errors
 
     def send(self, run, reason):
         assert self.busy is None

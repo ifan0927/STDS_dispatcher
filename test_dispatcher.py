@@ -306,6 +306,65 @@ class Flow(unittest.TestCase):
             if expected == "failed":
                 self.assertIsNone(self.s["owner"])
 
+    def merged_before_issue_closes(self):
+        r = self.start()
+        n = self.pr(r)
+        self.g.check = {"status": "green"}
+        self.tick()
+        self.approve(n, "", state="APPROVED")
+        self.g.pulls[n].update(state="merged", by=OWNER)
+        self.tick()
+        self.assertEqual(r["phase"], "review")
+        self.assertFalse(self.s["halt"])
+        return r
+
+    def test_merge_seen_before_issue_closes(self):
+        r = self.merged_before_issue_closes()
+        self.g.rows[103]["state"] = "closed"  # closed, but its closing event still lags
+        self.tick()
+        self.assertEqual(r["phase"], "review")
+        self.g.proofs.add(103)
+        self.g.add(104)
+        self.tick()
+        self.assertEqual(r["phase"], "done")
+        self.assertFalse(self.s["halt"])
+        self.assertEqual(self.s["runs"][self.tick()]["issue"], 104)
+
+    def test_merge_without_closing_proof_still_halts(self):
+        r = self.merged_before_issue_closes()
+        for _ in range(4):
+            self.tick()
+            self.assertEqual(r["phase"], "review")
+        self.tick()
+        self.assertEqual(r["phase"], "failed")
+        self.assertEqual(self.s["halt"], [r["id"]])
+
+    def test_failed_turn_continues_once_then_reports_failure(self):
+        r = self.start()
+        self.a.errors.add(r["id"])
+        self.a.busy = None
+        self.tick()
+        self.assertEqual(r["phase"], "running")
+        self.assertIn("ended with an error", self.a.resumed[0][1])
+        self.a.busy = None
+        self.tick()
+        self.assertEqual(r["phase"], "failed")
+        self.assertIn("coordinator turn failed", r["error"])
+        self.assertFalse(r["blocking"])
+        self.assertIn("failed", self.g.rows[103]["labels"])
+        self.assertEqual(len(self.a.resumed), 1)
+
+    def test_failed_turn_with_unsaved_work_keeps_checkout(self):
+        r = self.start()
+        self.a.errors.add(r["id"])
+        self.a.busy = None
+        self.git.clean = False
+        self.tick()
+        self.assertEqual(r["phase"], "failed")
+        self.assertTrue(r["blocking"])
+        self.assertEqual(self.s["owner"], r["id"])
+        self.assertFalse(self.a.resumed)
+
     def test_missing_report_once_no_false_delivery(self):
         r = self.start()
         self.a.busy = None
