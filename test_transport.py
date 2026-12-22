@@ -21,7 +21,7 @@ def response(data=None, status=0, stderr=b""):
 
 class TransportTests(unittest.TestCase):
     def setUp(self):
-        self.config = {"gh": "/opt/bin/gh", "repo": "/home/agent/STDS"}
+        self.config = {"gh": "/opt/bin/gh", "repo": "/srv/checkout"}
         self.gh = GitHub(self.config)
         command = patch("github.subprocess.run")
         self.process = command.start()

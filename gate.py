@@ -21,7 +21,7 @@ from state import locked
 ROOT = Path.home()
 CONFIG = ROOT / ".config/stds-dispatcher/config.toml"
 DEFAULT = {
-    "repo": "/home/agent/STDS",
+    "repo": str(ROOT / "STDS"),
     "state": str(ROOT / ".local/state/stds-dispatcher"),
     "command": str(ROOT / ".local/bin/Q"),
     "provider": "claude/claude-opus-5-5",
