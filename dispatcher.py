@@ -24,6 +24,8 @@ STATES = {
     "failed": "failed",
 }
 TERMINAL = {"done", "dropped"}
+# The owner has to act. Planning questions reach them through the planning session.
+OWNER_TURN = {"owner", "review", "failed"}
 # GitHub closes the linked issue about a second after the merge.
 MERGE_GRACE = 300
 
@@ -99,12 +101,31 @@ class Dispatcher:
         """Write intent before each label transaction; recover partial additions/deletions."""
         old = set(r.get("synced", []))
         target = labels(r)
-        if old == target and "intent" not in r:
+        if old != target or "intent" in r:
+            r["intent"] = sorted(target)
+            self.save()
+            self.gh.labels(r["issue"], old, target)
+            r["synced"] = r.pop("intent")
+            self.save()
+        self.notify(r)
+
+    def notify(self, r):
+        """Assign the issue while it waits for the owner. Label changes notify nobody.
+
+        Best effort: a failure never stops a run, and the next poll tries again.
+        """
+        old, new = r.get("assigned"), r["phase"] if r["phase"] in OWNER_TURN else None
+        if old == new:
             return
-        r["intent"] = sorted(target)
-        self.save()
-        self.gh.labels(r["issue"], old, target)
-        r["synced"] = r.pop("intent")
+        try:
+            if old:
+                # Moving between two owner states needs a fresh assignment to notify again.
+                self.gh.assign(r["issue"], False)
+            if new:
+                self.gh.assign(r["issue"], True)
+        except (RuntimeError, FileNotFoundError):
+            return
+        r["assigned"] = new
         self.save()
 
     def reconcile(self, r, row):
@@ -786,7 +807,7 @@ class Dispatcher:
         # Observe all waiting jobs, even while paused, blocked, or serving a preview.
         for r in list(self.runs.values()):
             if r["phase"] in TERMINAL:
-                if "intent" in r:
+                if "intent" in r or r.get("assigned"):
                     self.sync(r)
                 continue
             self.watch(b, r)

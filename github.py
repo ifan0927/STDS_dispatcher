@@ -69,8 +69,8 @@ class GitHub(Issues, Pulls):
     def post(self, path, payload):
         return self._request("POST", path, payload)
 
-    def delete(self, path):
-        return self._request("DELETE", path)
+    def delete(self, path, payload=None):
+        return self._request("DELETE", path, payload)
 
     def pages(self, path, key=None):
         rows = []
