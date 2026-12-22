@@ -1,0 +1,422 @@
+"""Formats, impact rules, the implementation host and the model runner without Restate."""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import flowsim
+from flow import agent as host
+from flow import impact, rules, spec
+from flow.hub import App, edited_only_by, neutral, public, reply
+from target import APP, BOT, OWNER
+
+BODY = (
+    "## 目標\n\nx\n\n## 參考\n\n舊\n\n## 相依\n\nDepends-on: #99 merged\n\n說明。\n\n## 等級\n\nhard。\n"
+)
+
+
+class Formats(unittest.TestCase):
+    def test_batch(self):
+        text = "<!-- stds:batch v=2 count=3 -->\n1. #98\n2. #100\n3. #127\n"
+        self.assertEqual(spec.batch(text), [98, 100, 127])
+        for bad in (text.replace("3 -->", "4 -->"), text.replace("v=2", "v=1"), text.replace("#127", "#98"),
+                    text + "4. 之後再說\n", text.replace("2. #100", "2. #100 #5")):  # fmt: skip
+            with self.assertRaises(ValueError):
+                spec.batch(bad)
+
+    def test_holds_do_not_change_the_approved_text(self):
+        d = spec.digest("t", BODY)
+        one = spec.add_hold(BODY, "H99-a-100", 99, "12ab34cd56")
+        two = spec.add_hold(one, "H98-b-100", 98, "98ab34cd56")
+        self.assertEqual(spec.add_hold(two, "H99-a-100", 99, "12ab34cd56"), two)
+        self.assertEqual(spec.digest("t", two), d)
+        self.assertEqual([h["key"] for h in spec.holds(spec.drop_hold(two, "H99-a-100"))], ["H98-b-100"])
+        self.assertNotEqual(spec.digest("t", BODY.replace("#99 merged", "#98 merged")), d)
+        self.assertNotEqual(spec.digest("t2", BODY), d)
+        with self.assertRaises(ValueError):
+            spec.add_hold(one, "H99-a-100", 98, "12ab34cd56")
+
+    def test_malformed_hold_still_holds_and_counts_as_text(self):
+        for line in ("Hold: H1 ref=#1", "- hold: x", "Hold H9", "HOLD：等一下"):
+            body = BODY.replace("說明。", line)
+            self.assertEqual(spec.holds(body), [{"key": None, "source": None, "ticket": None}])
+            self.assertNotEqual(spec.digest("t", body), spec.digest("t", BODY.replace("說明。\n", "")))
+        self.assertEqual(spec.holds(BODY.replace("說明。", "```\nHold: x\n```")), [])
+
+    def test_decisions_need_the_owner_the_question_and_the_named_key(self):
+        q = spec.question("12ab34cd56", 99, "標題", ["問題"], ["K1", "K2"])
+        c = {"id": 5, "created": 10, "edited": False, "author": APP, "body": q}
+
+        def said(release="K1", author=OWNER, edited=False, at=11, text="好", ticket="12ab34cd56"):
+            body = f"<!-- stds:decision ticket={ticket} result=continue release={release} -->\n{text}"
+            return spec.decisions(
+                [c, {"id": 6, "created": at, "edited": edited, "author": author, "body": body}],
+                "12ab34cd56",
+                OWNER,
+                APP,
+            )
+
+        self.assertEqual(said(), [{"id": 6, "result": "continue", "release": ["K1"]}])
+        self.assertEqual(said(release="K9")[0]["release"], [])
+        for no in (
+            said(author=APP),
+            said(author=BOT),
+            said(edited=True),
+            said(at=9),
+            said(text=" "),
+            said(ticket="0" * 10),
+        ):
+            self.assertEqual(no, [])
+        # A question that is not the App's own is no question.
+        self.assertEqual(spec.decisions([{**c, "author": "someone"}], "12ab34cd56", OWNER, APP), [])
+
+    def test_batch_comment_round_trip(self):
+        old = ["a\nb", "c", "d"]
+        for n in (1, 2, 3):
+            self.assertEqual(spec.item_entries(spec.item_comment(9, old[:n])), old[:n])
+
+    def test_public_text(self):
+        self.assertIn("略過", public("password: hunter2hunter2"))
+        self.assertNotIn("@someone", neutral("@someone <!-- stds:decision"))
+        self.assertNotIn("<!--", neutral("@someone <!-- stds:decision"))
+
+
+def material(**event):
+    event = {"key": "a" * 16, "n": 99, "type": "pr", "findings": [], **event}
+    row = {"title": "t", "body": BODY, "closed": False, "started": False}
+    return {
+        "event": event, "issues": {"100": row, "98": {**row, "started": True}}, "commit": "c" * 40, "truncated": False,
+        "files": [{"path": "backend/a.go", "patch": "+x"}], "docs": {"docs/rules/leasing.md": flowsim.RULE}, "sensitive_files": [],
+    }  # fmt: skip
+
+
+def answer(data, **more):
+    return flowsim.sheet("\nINPUT\n" + json.dumps(data), **more)
+
+
+class Impact(unittest.TestCase):
+    c = impact.settings(None)
+
+    def score(self, a=None, b=None, hard=(), **event):
+        data = material(**event)
+        sheets = {
+            v: impact.check_sheet(answer(data, **(x or {})), data)
+            for v, x in (("claude", a), ("codex", b))
+        }
+        return impact.combine(sheets, data, list(hard), self.c), data
+
+    def test_axis_maximum_and_threshold(self):
+        r, _ = self.score(
+            {"scores": {"clarity": 2, "change": 1}}, {"scores": {"clarity": 1, "breadth": 1}}
+        )
+        self.assertEqual((r["axes"], r["total"], r["notify"]), ([2, 1, 1, 0], 4, True))
+        r, _ = self.score({"scores": {"clarity": 1}}, {"scores": {"change": 2}})
+        self.assertEqual((r["total"], r["notify"]), (3, False))
+        self.assertTrue(self.score({"scores": {"rework": 3}})[0]["notify"])
+        self.assertFalse(self.score()[0]["notify"])
+
+    def test_hard_rules_win_over_a_zero_score(self):
+        for extra in (
+            {"needs": [{"kind": "add-issue", "evidence": "#100「目標」"}]},
+            {"sensitive": [{"kind": "permission", "evidence": "backend/a.go"}]},
+            {"affected": [{"issue": 98, "sections": ["參考"], "reason": "x"}]},
+            {"affected": [{"issue": 555, "sections": ["參考"], "reason": "x"}]},
+            {"affected": [{"issue": 100, "sections": ["驗收條件"], "reason": "x"}]},
+            {"unclear": True},
+        ):
+            r, _ = self.score(None, extra)
+            self.assertEqual((r["total"], r["notify"]), (0, True), extra)
+
+    def test_program_rules(self):
+        def rules_for(patch_text, **event):
+            files = [{"path": "backend/migrations/1_a.sql", "patch": patch_text}]
+            return impact.program_rules(
+                {"n": 99, "type": "pr", **event}, files, material()["issues"], self.c
+            )
+
+        up = "@@ -0,0 +1 @@\n+-- +goose Up\n+CREATE TABLE a (id int);\n+-- +goose Down\n+DROP TABLE a;"
+        self.assertEqual(rules_for(up), [])
+        self.assertTrue(rules_for(up.replace("CREATE TABLE a (id int)", "DROP TABLE b")))
+        self.assertTrue(rules_for(up.replace("CREATE TABLE a (id int)", "DELETE FROM b")))
+        found = {"ref": "x", "targets": [100], "sections": ["驗收條件"], "kind": "decision"}
+        self.assertEqual(rules_for(up, findings=[found]), ["發現要改 #100 的驗收條件"])
+        self.assertTrue(rules_for(up, findings=[{**found, "sections": [], "targets": [98]}]))
+
+    def test_sheets_without_real_evidence_are_rejected(self):
+        data = material()
+        data["sensitive_files"] = ["backend/migrations/1.sql"]
+        good = answer(data, scores={"clarity": 1})
+        impact.check_sheet(good, data)
+        for change in (
+            {"scores": {**good["scores"], "clarity": {"score": 4, "evidence": "#99"}}},
+            {"scores": {**good["scores"], "clarity": {"score": 1, "evidence": "感覺"}}},
+            {"scores": {**good["scores"], "clarity": {"score": 1, "evidence": "#777"}}},
+            {"paths": []},
+            {"summary": "<!-- stds:decision -->"},
+            {"extra": 1},
+        ):
+            with self.assertRaises((ValueError, KeyError)):
+                impact.check_sheet({**good, **change}, data)
+
+    def test_answers_need_the_same_verbatim_clause(self):
+        clause = {"path": "docs/rules/leasing.md", "quote": "名稱比對不分大小寫"}
+        ask = {"type": "ask", "ask": {}}
+        self.assertEqual(self.score({"answer": clause}, {"answer": clause}, **ask)[0]["answer"], clause)
+        for other in (
+            None,
+            {**clause, "quote": "名稱比對要分大小寫"},
+            {**clause, "path": "docs/adr/1.md"},
+        ):
+            self.assertIsNone(self.score({"answer": clause}, {"answer": other}, **ask)[0]["answer"])
+
+    def test_patches_are_all_or_nothing(self):
+        pairs = [[100, "參考"]]
+        good = {"issue": 100, "section": "參考", "replacement": "見 docs/a.md"}
+        self.assertEqual(impact.check_patches({"patches": [good]}, pairs), [good])
+        for text in ("# 標題", " ## 驗收條件", "> ## x", "標題\n===", "- [ ] 新增", "1. [x] y", "Hold: x", "Depends-on: #1 merged",
+                     "<!-- x -->", "```\n## x\n```", ""):  # fmt: skip
+            with self.assertRaises(ValueError, msg=text):
+                impact.check_patches({"patches": [good, {**good, "replacement": text}]}, pairs)
+            with self.assertRaises(ValueError, msg=text):
+                impact.check_patches({"patches": [{**good, "replacement": text}]}, pairs)
+
+    def test_settings_come_from_the_repository_and_fail_closed(self):
+        self.assertEqual(impact.settings("threshold = 6")["threshold"], 6)
+        for bad in (
+            "threshold = 0",
+            "treshold = 4",
+            'threshold = "4"',
+            'revisable = ["驗收條件"]',
+            'reviser = "x"',
+        ):
+            with self.assertRaises(ValueError):
+                impact.settings(bad)
+
+    def test_strict_schemas(self):
+        def walk(s):
+            if s.get("type") == "object":
+                self.assertEqual(
+                    (s["additionalProperties"], set(s["required"])), (False, set(s["properties"]))
+                )
+            for x in [
+                *s.get("properties", {}).values(),
+                *s.get("anyOf", []),
+                *([s["items"]] if "items" in s else []),
+            ]:
+                walk(x)
+
+        walk(impact.SCORE_SCHEMA)
+        walk(impact.REVISE_SCHEMA)
+
+
+class Host(unittest.TestCase):
+    """The implementation host with a simulated repository and sessions."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.w = flowsim.World(Path(folder.name, "world.json"))
+        self.w.path.write_text(json.dumps(flowsim.World.blank()))
+        self.agent, self.call = flowsim.host(folder.name)
+        self.key = "a" * 16
+
+    def start(self):
+        return self.call("start", {"issue": 99, "run": self.key, "required": None})
+
+    def idle(self):
+        with self.w.open() as w:
+            for s in w["sessions"].values():
+                s["busy"] = False
+
+    def test_start_is_repeatable_and_exclusive(self):
+        first = self.start()
+        self.assertEqual(self.start(), first)
+        self.assertEqual(self.w.read()["log"].count("start 99"), 1)
+        self.assertIn("refused", self.call("start", {"issue": 100, "run": "b" * 16, "required": None}))
+        with self.assertRaises(RuntimeError):
+            self.call("start", {"issue": 100, "run": self.key, "required": None})
+
+    def test_only_fixed_operations_and_fields(self):
+        for op, data in (
+            ("shell", {}),
+            ("start", {"issue": 99}),
+            ("ack", {"id": "x", "more": 1}),
+            ("report", {}),
+            ("run", {"key": "x"}),
+        ):
+            with self.assertRaises(RuntimeError):
+                self.call(op, data)
+        self.start()
+        self.idle()
+        for bad in ({"kind": "say anything"}, {"kind": "ci", "pr": 1, "jobs": "x`rm`"}, {"kind": "decision", "comment": "1; ls"},
+                    {"kind": "missing", "text": "hi"}):  # fmt: skip
+            with self.assertRaises(RuntimeError):
+                self.call("resume", {"run": self.key, "turn": 2, **bad})
+        self.assertFalse([x for x in self.w.read()["log"] if "resume" in x])
+
+    def test_resume_happens_once_per_turn(self):
+        self.start()
+        self.assertIn("refused", self.call("resume", {"run": self.key, "turn": 2, "kind": "missing"}))
+        self.idle()
+        for _ in range(2):
+            self.assertEqual(
+                self.call("resume", {"run": self.key, "turn": 2, "kind": "missing"}), {"turn": 2}
+            )
+        self.assertEqual(len([x for x in self.w.read()["log"] if "resume" in x]), 1)
+        with self.assertRaises(RuntimeError):
+            self.call("resume", {"run": self.key, "turn": 4, "kind": "missing"})
+
+    def test_interrupted_message_is_never_repeated(self):
+        self.start()
+        self.idle()
+        with self.agent() as a:
+            a.s["runs"][self.key].update(phase="sending", turn=2)
+            a.save()
+        self.assertIn("unsure", self.call("resume", {"run": self.key, "turn": 2, "kind": "missing"}))
+
+    def test_findings_are_required(self):
+        for bad in (None, {}, [{"ref": "x"}], [{"ref": "x", "targets": ["100"], "sections": [], "kind": "note"}],
+                    [{"ref": "token ghp_" + "a" * 20, "targets": [], "sections": [], "kind": "note"}]):  # fmt: skip
+            with self.assertRaises(ValueError):
+                host.findings(bad)
+        self.assertEqual(host.findings([]), [])
+
+    def test_a_review_must_belong_to_this_run(self):
+        self.start()
+        with self.agent() as a:
+            r = a.s["runs"][self.key]
+            a.paseo._agents = Mock(return_value={
+                r["agent"]: {"labels": {}},
+                "imp": {"labels": {"paseo.parent-agent-id": r["agent"]}},
+                "rev": {"labels": {"paseo.parent-agent-id": "imp"}},
+                "other": {"labels": {}},
+            })  # fmt: skip
+            a._reviewed(r, "rev")
+            for bad in ("other", "none", r["agent"]):
+                with self.assertRaises(ValueError):
+                    a._reviewed(r, bad)
+
+    def test_unfinished_work_is_not_forgotten(self):
+        self.start()
+        self.idle()
+        with self.w.open() as w:
+            w["dirty"] = True
+        with self.assertRaises(RuntimeError):
+            self.call("forget", {"run": self.key})
+        with self.w.open() as w:
+            w["dirty"] = False
+        self.assertEqual(self.call("forget", {"run": self.key}), {"ok": True})
+
+    def test_failed_remote_call_is_an_error_not_an_empty_answer(self):
+        for code, out in ((0, b""), (1, b'{"error":"x"}'), (0, b"[]"), (255, b"{}")):
+            with self.assertRaises(RuntimeError):
+                reply("inspect", code, out)
+
+
+class Transport(unittest.TestCase):
+    def test_app_identity_cannot_be_copied_by_a_person(self):
+        from issues import _login
+
+        self.assertEqual(_login({"login": "stds-flow", "__typename": "Bot"}), APP)
+        self.assertEqual(_login({"login": "stds-flow", "__typename": "User"}), "stds-flow")
+
+    def test_edit_history(self):
+        def gh(*edits, total=None, names=()):
+            nodes = [{"editedAt": at, "deletedAt": None, "editor": who} for who, at in edits]
+            return Mock(_issue_query=lambda n, q: {
+                "createdAt": "2026-01-01T00:00:00Z", "userContentEdits": {"totalCount": total or len(nodes), "nodes": nodes},
+                "timelineItems": {"totalCount": len(names), "nodes": [{"createdAt": a, "actor": w} for w, a in names]},
+            })  # fmt: skip
+
+        me, bad = {"login": OWNER}, {"login": "someone"}
+        since = int(datetime.fromisoformat("2026-02-01T00:00:00Z").timestamp())
+        late, early = "2026-03-01T00:00:00Z", "2026-01-05T00:00:00Z"
+        ok = {OWNER, APP}
+        self.assertTrue(edited_only_by(gh((me, late), (bad, early)), 1, since, ok))
+        self.assertFalse(edited_only_by(gh((bad, late), (me, late)), 1, since, ok))
+        self.assertFalse(edited_only_by(gh((None, late)), 1, since, ok))
+        self.assertFalse(edited_only_by(gh((me, late), total=101), 1, since, ok))
+        self.assertFalse(edited_only_by(gh(names=[(bad, late)]), 1, since, ok))
+
+    def test_app_token_is_limited_to_one_repository(self):
+        app = App(1, "/dev/null")
+        app._call = Mock(
+            side_effect=[
+                {"id": 7},
+                {"token": "t", "expires_at": "2099-01-01T00:00:00Z", "permissions": {}},
+                {"ok": 1},
+            ]
+        )
+        with patch("flow.hub.jwt.encode", return_value="proof"):
+            app.get("issues/1")
+        self.assertEqual(app._call.call_args_list[1].args[2], {"repositories": ["STDS"]})
+
+
+class Runner(unittest.TestCase):
+    """score.py with stand-ins for the two model programs."""
+
+    def run_with(self, vendor, script):
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d, "cli")
+            exe.write_text("#!/bin/bash\n" + script)
+            exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+            env = {**os.environ, "CLAUDE_BIN": str(exe), "CODEX_BIN": str(exe)}
+            p = subprocess.run([sys.executable, "flow/score.py", vendor], input=json.dumps({"prompt": "p", "schema": {}}),
+                               env=env, capture_output=True, text=True, cwd=flowsim.ROOT)  # fmt: skip
+            return json.loads(p.stdout)
+
+    def test_results(self):
+        out = 'while [ $# -gt 0 ]; do [ "$1" = -o ] && f=$2; shift; done; cat >/dev/null; '
+        self.assertEqual(
+            self.run_with("claude", """cat >/dev/null; echo '{"structured_output":{"a":1}}'"""),
+            {"ok": {"a": 1}},
+        )
+        self.assertEqual(
+            self.run_with(
+                "claude", """echo '{"is_error":true,"result":"usage limit reached"}'; exit 1"""
+            ),
+            {"quota": True},
+        )
+        self.assertIn("bad", self.run_with("claude", "echo boom; exit 1"))
+        self.assertEqual(self.run_with("codex", out + """echo '{"a":1}' > "$f" """), {"ok": {"a": 1}})
+        self.assertEqual(
+            self.run_with("codex", 'echo "You\'ve hit your usage limit" >&2; exit 1'), {"quota": True}
+        )
+        self.assertIn("bad", self.run_with("codex", out + 'echo no > "$f"'))
+        points = [
+            {"text": "x", "file": f, "line": 1} for f in ("README.md", "../../etc/passwd", "none.php")
+        ]
+        with patch.dict(os.environ, LEGACY_DIR=str(flowsim.ROOT)):
+            got = self.run_with(
+                "legacy",
+                f"cat >/dev/null; echo '{json.dumps({'structured_output': {'points': points}})}'",
+            )
+        self.assertEqual([p["file"] for p in got["ok"]["points"]], ["README.md"])
+
+
+class Weekly(unittest.TestCase):
+    def test_monday_nine_in_taipei(self):
+        p = rules.project()
+
+        def at(text):
+            facts = {"now": int(datetime.fromisoformat(text).timestamp()), "issues": {}}
+            e = rules.Engine(p, {}, facts, None)
+            e.weekly()
+            return [m["subject"] for m in e.mail]
+
+        at("2026-12-27T12:00:00+08:00")
+        p["weekly"].append({"n": 99, "text": "x"})
+        self.assertEqual(at("2026-12-28T08:59:00+08:00"), [])
+        self.assertEqual(at("2026-12-28T09:00:00+08:00"), ["上週自動處理的 1 項影響"])
+        self.assertEqual(at("2026-12-28T09:01:00+08:00"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
