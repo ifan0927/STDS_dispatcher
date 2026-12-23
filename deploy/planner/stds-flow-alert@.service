@@ -1,0 +1,6 @@
+[Unit]
+Description=Report a failed STDS job: %i
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo "%i 執行失敗。請在規劃 VPS 看 journalctl -u %i。" | /usr/local/bin/flowctl alert "%i 失敗"'

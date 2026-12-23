@@ -1,0 +1,13 @@
+[Unit]
+Description=Isolated claude scorer
+
+[Socket]
+ListenStream=/run/stds-score/claude.sock
+SocketUser=stds-ctl
+SocketMode=0600
+DirectoryMode=0711
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

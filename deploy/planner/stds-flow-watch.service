@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that the STDS wake-up chain is alive
+
+[Service]
+Type=oneshot
+User=stds-ctl
+SupplementaryGroups=restate
+StateDirectory=stds-flow
+ExecStart=/usr/local/bin/flowctl watch

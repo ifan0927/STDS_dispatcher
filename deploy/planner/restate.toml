@@ -1,0 +1,13 @@
+# Single node for one small project. No TCP port: ingress and admin are private sockets.
+listen-mode = "unix"
+node-name = "stds"
+cluster-name = "stds-flow"
+base-dir = "/var/lib/stds-restate"
+default-num-partitions = 1
+rocksdb-total-memory-size = "512 MiB"
+disable-telemetry = true
+log-disable-ansi-codes = true
+
+[worker.invoker]
+memory-limit = "256 MiB"
+request-identity-private-key-pem-file = "/etc/stds-restate/identity.pem"

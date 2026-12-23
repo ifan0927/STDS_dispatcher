@@ -2,7 +2,8 @@
 
 from datetime import datetime
 
-REPO, OWNER, BOT = "ifan0927/STDS", "ifan0927", "ifan0927-bot"
+from target import BASE, BOT, IDS, NAME, ORG, OWNER, REPO
+
 MANAGED = {
     "ready",
     "in-progress",
@@ -13,15 +14,24 @@ MANAGED = {
     "failed",
     "blocking",
 }
-EDITOR = """
+
+
+def _repo(query):
+    who = (
+        "fragment Who on Actor { __typename login ... on User { databaseId } ... on Bot { databaseId } }"
+    )
+    return query.replace("@ORG", ORG).replace("@NAME", NAME) + (who if "...Who" in query else "")
+
+
+EDITOR = _repo("""
 query($number:Int!) {
-  repository(owner:"ifan0927",name:"STDS") {
-    issue(number:$number) { number editor { login } }
+  repository(owner:"@ORG",name:"@NAME") {
+    issue(number:$number) { number editor { ...Who } }
   }
-}"""
-LINKS = """
+}""")
+LINKS = _repo("""
 query($number:Int!, $cursor:String) {
-  repository(owner:"ifan0927",name:"STDS") {
+  repository(owner:"@ORG",name:"@NAME") {
     issue(number:$number) {
       number
       closedByPullRequestsReferences(first:100,after:$cursor,includeClosedPrs:true) {
@@ -30,10 +40,10 @@ query($number:Int!, $cursor:String) {
       }
     }
   }
-}"""
-CLOSURE = """
+}""")
+CLOSURE = _repo("""
 query($number:Int!) {
-  repository(owner:"ifan0927",name:"STDS") {
+  repository(owner:"@ORG",name:"@NAME") {
     issue(number:$number) {
       number state
       timelineItems(last:1,itemTypes:[CLOSED_EVENT]) {
@@ -56,18 +66,18 @@ query($number:Int!) {
   }
 }
 fragment Proof on PullRequest {
-  number merged mergedBy { login } baseRefName repository { nameWithOwner }
-}"""
-COMMENTS = """
+  number merged mergedBy { ...Who } baseRefName repository { nameWithOwner }
+}""")
+COMMENTS = _repo("""
 query($number:Int!, $cursor:String) {
-  repository(owner:"ifan0927",name:"STDS") {
+  repository(owner:"@ORG",name:"@NAME") {
     issue(number:$number) {
       number
       comments(first:100,after:$cursor) {
         nodes {
-          fullDatabaseId body author { login } createdAt lastEditedAt editor { login }
+          fullDatabaseId body author { ...Who } createdAt lastEditedAt editor { ...Who }
           userContentEdits(first:100) {
-            totalCount nodes { editor { login } deletedAt }
+            totalCount nodes { editor { ...Who } deletedAt }
             pageInfo { hasNextPage }
           }
         }
@@ -75,7 +85,7 @@ query($number:Int!, $cursor:String) {
       }
     }
   }
-}"""
+}""")
 
 
 def _require(ok, message):
@@ -84,7 +94,18 @@ def _require(ok, message):
 
 
 def _login(user):
-    return (user or {}).get("login")
+    """The name to compare with the configured accounts.
+
+    GraphQL drops the "[bot]" suffix that REST keeps. Restore it, or a person could pose as the App.
+    A released login can be taken by somebody else, so a known account must also have its number.
+    """
+    login = (user or {}).get("login")
+    if not login:
+        return None
+    number = user.get("databaseId") or user.get("id")
+    if IDS.get(login) and number != IDS[login]:
+        return login + " (other account)"
+    return login + "[bot]" if user.get("__typename") == "Bot" else login
 
 
 def _author_only(comment):
@@ -109,7 +130,7 @@ def _owner_merge(pr, expected=None):
         (expected is None or pr["number"] == expected)
         and pr["merged"] is True
         and pr["repository"]["nameWithOwner"] == REPO
-        and pr["baseRefName"] == "dev"
+        and pr["baseRefName"] == BASE
         and _login(pr["mergedBy"]) == OWNER
     )
 
@@ -118,10 +139,10 @@ class Issues:
     """Mixin for the authenticated GitHub transport. All REST paths are repo-local."""
 
     def identity(self):
-        _require(self.get("/user")["login"] == BOT, "gh must authenticate as ifan0927-bot")
+        _require(self.get("/user")["login"] == BOT, "gh must authenticate as " + BOT)
         repo = self.get("")
         _require(
-            repo["full_name"] == REPO and repo["default_branch"] == "dev",
+            repo["full_name"] == REPO and repo["default_branch"] == BASE,
             "Unexpected repository or default branch",
         )
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Read-only lookup in the old system
+
+[Socket]
+ListenStream=/run/stds-score/legacy.sock
+SocketUser=stds-ctl
+SocketMode=0600
+DirectoryMode=0711
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

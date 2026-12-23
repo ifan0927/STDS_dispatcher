@@ -1,0 +1,8 @@
+# The target of this installation. Use the same values on both hosts.
+STDS_REPO_SLUG=ifan0927/STDS_sandbox
+STDS_BASE=dev
+STDS_OWNER=ifan0927
+STDS_OWNER_ID=31135184
+STDS_BOT=ifan0927-bot
+STDS_BOT_ID=370836838
+STDS_APP=stds-flow

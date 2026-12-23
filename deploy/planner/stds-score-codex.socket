@@ -1,0 +1,13 @@
+[Unit]
+Description=Isolated codex scorer
+
+[Socket]
+ListenStream=/run/stds-score/codex.sock
+SocketUser=stds-ctl
+SocketMode=0600
+DirectoryMode=0711
+Accept=yes
+MaxConnections=1
+
+[Install]
+WantedBy=sockets.target

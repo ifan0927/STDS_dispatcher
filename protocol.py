@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 
+from target import BOT, OWNER
+
 _TEXT = ("question", "evidence", "impact", "suggested")
 _FIELDS = {"issue", "run", "revision", "kind", *_TEXT}
 _MARKER = re.compile(
@@ -97,7 +99,7 @@ def decision(comment, run, issue, gh):
     match = _MARKER.fullmatch(first)
     _check(match and match[1] == ticket, "決議標記格式不符")
     _check(issue.get("number") == run["issue"], "決議對應單號不符")
-    _check(comment.get("author") == "ifan0927", "決議作者不符")
+    _check(comment.get("author") == OWNER, "決議作者不符")
     _check(comment.get("edited") is False, "決議曾由他人編輯或無法確認編輯紀錄")
     _check(type(comment.get("id")) is int and comment["id"] > 0, "決議留言編號無效")
     _check(type(comment.get("created")) is int and comment["created"] > run["asked"], "決議必須晚於問題")
@@ -137,7 +139,7 @@ def decision(comment, run, issue, gh):
             target
             and target["number"] == child
             and target["state"] == "open"
-            and target["author"] in ("ifan0927", "ifan0927-bot"),
+            and target["author"] in (OWNER, BOT),
             "子單不存在、已關閉或作者不符",
         )
 

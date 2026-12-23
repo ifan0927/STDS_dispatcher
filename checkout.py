@@ -12,7 +12,8 @@ import stat
 import subprocess
 from pathlib import Path
 
-ORIGIN = "https://github.com/ifan0927/STDS.git"
+from target import BASE, ORIGIN
+
 RULES = "docs/agents/coordinator.md"
 OPERATIONS = (
     "MERGE_HEAD",
@@ -222,13 +223,17 @@ class Checkout:
     def has_rules(self, readonly=False):
         if readonly:
             self.check_origin()
-            cached = self._local("refs/remotes/origin/dev")
+            cached = self._local("refs/remotes/origin/" + BASE)
             return cached is not None and self._rules_at(cached)
-        return self._rules_at(self._fetch("dev"))
+        return self._rules_at(self._fetch(BASE))
 
     def _local(self, ref):
         raw = self._git("rev-parse", "--verify", "--quiet", ref, missing=True)
         return _sha(raw.strip()) if raw else None
+
+    def exists(self, branch):
+        ref = _issue_ref(branch)
+        return bool(self._local(ref) or self.remote(branch))
 
     def _fast_forward(self, branch, sha, before):
         local = self._local("refs/heads/" + branch)
@@ -261,12 +266,12 @@ class Checkout:
     def start(self, branch):
         ref = _issue_ref(branch)
         before = self._clean()
-        sha = self._fetch("dev")
+        sha = self._fetch(BASE)
         if not self._rules_at(sha):
-            raise RuntimeError(f"origin/dev is missing {RULES}")
+            raise RuntimeError(f"origin/{BASE} is missing {RULES}")
         if self._local(ref) or self.remote(branch):
             raise RuntimeError("issue branch already exists")
-        self._fast_forward("dev", sha, before)
+        self._fast_forward(BASE, sha, before)
         self._git("switch", "--no-overwrite-ignore", "--no-track", "-c", branch, sha)
         if self._clean() != (branch, sha):
             raise RuntimeError("checkout changed before initial push")

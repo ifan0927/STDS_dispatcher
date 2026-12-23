@@ -63,6 +63,7 @@ class Fake(Pulls):
             number=121,
             state="OPEN",
             isDraft=True,
+            mergeable="MERGEABLE",
             createdAt=WHEN,
             headRefName=BRANCH,
             headRefOid=SHA,

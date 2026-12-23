@@ -1,0 +1,19 @@
+[Unit]
+Description=One codex score
+
+[Service]
+User=score-x
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+Environment=HOME=/home/score-x PATH=/opt/stds-flow/models/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=-/etc/stds-score/codex.env
+ExecStart=/opt/stds-flow/venv/bin/python -B /opt/stds-flow/app/flow/score.py codex
+RuntimeMaxSec=310
+MemoryMax=900M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/home/score-x
+PrivateTmp=yes
+ProtectProc=invisible
+InaccessiblePaths=/etc/stds-flow /etc/stds-restate /var/lib/stds-restate -/var/lib/stds-flow -/home/score-c -/home/planner -/root -/srv/stds_old

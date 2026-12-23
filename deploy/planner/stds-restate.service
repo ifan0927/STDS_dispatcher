@@ -1,0 +1,24 @@
+[Unit]
+Description=Restate for the STDS dispatch flow
+After=network.target
+
+[Service]
+User=restate
+Group=restate
+# Sockets become 0770: only restate and stds-ctl, which is in this group, can connect.
+UMask=0007
+StateDirectory=stds-restate
+StateDirectoryMode=0750
+ExecStart=/opt/stds-flow/restate/bin/restate-server --no-logo -c /etc/stds-restate/restate.toml
+Restart=always
+RestartSec=5
+TimeoutStopSec=90
+MemoryMax=1500M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+InaccessiblePaths=-/etc/stds-flow
+
+[Install]
+WantedBy=multi-user.target

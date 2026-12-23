@@ -1,0 +1,20 @@
+[Unit]
+Description=One lookup in the old system
+
+[Service]
+User=score-c
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+Environment=HOME=/home/score-c PATH=/opt/stds-flow/models/bin:/usr/local/bin:/usr/bin:/bin LEGACY_DIR=/srv/stds_old
+EnvironmentFile=-/etc/stds-score/claude.env
+ExecStart=/opt/stds-flow/venv/bin/python -B /opt/stds-flow/app/flow/score.py legacy
+RuntimeMaxSec=310
+MemoryMax=900M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=-/srv/stds_old
+ReadWritePaths=/home/score-c
+PrivateTmp=yes
+ProtectProc=invisible
+InaccessiblePaths=/etc/stds-flow /etc/stds-restate /var/lib/stds-restate -/var/lib/stds-flow -/home/score-x -/home/planner -/root

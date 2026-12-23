@@ -7,12 +7,54 @@ from urllib.parse import quote
 
 from issues import Issues
 from pulls import Pulls
+from target import BASE, BOT, OWNER, REPO
 
-REPO = "ifan0927/STDS"
-OWNER, BOT = "ifan0927", "ifan0927-bot"
+__all__ = ["Api", "GitHub", "BOT", "OWNER", "REPO"]
 
 
-class GitHub(Issues, Pulls):
+class Api(Issues, Pulls):
+    """Everything above the transport. Subclasses provide _request(method, path, payload)."""
+
+    def graph(self, query, **variables):
+        result = self._request("POST", "/graphql", {"query": query, "variables": variables})
+        if not isinstance(result, dict) or result.get("errors") or not result.get("data"):
+            raise RuntimeError("Incomplete GitHub GraphQL response")
+        return result["data"]
+
+    def get(self, path):
+        return self._request("GET", path)
+
+    def post(self, path, payload):
+        return self._request("POST", path, payload)
+
+    def delete(self, path, payload=None):
+        return self._request("DELETE", path, payload)
+
+    def pages(self, path, key=None):
+        rows = []
+        for page in range(1, 101):
+            value = self.get(path + ("&" if "?" in path else "?") + f"per_page=100&page={page}")
+            if key and (not isinstance(value, dict) or key not in value):
+                raise RuntimeError("Missing GitHub page data")
+            items = value[key] if key else value
+            if not isinstance(items, list):
+                raise RuntimeError("Incomplete GitHub page")
+            rows.extend(items)
+            if len(items) < 100:
+                if key and value.get("total_count", 0) > len(rows):
+                    raise RuntimeError("GitHub truncated results")
+                return rows
+        raise RuntimeError("Excessive GitHub pagination")
+
+    def exists(self, path):
+        try:
+            row = self.get("contents/" + quote(path, safe="/") + "?ref=" + BASE)
+            return isinstance(row, dict) and row.get("type") == "file"
+        except FileNotFoundError:
+            return False
+
+
+class GitHub(Api):
     def __init__(self, config):
         self.c = config
         self.verified = False
@@ -56,41 +98,3 @@ class GitHub(Issues, Pulls):
         self.verified = False
         super().identity()
         self.verified = True
-
-    def graph(self, query, **variables):
-        result = self._request("POST", "/graphql", {"query": query, "variables": variables})
-        if not isinstance(result, dict) or result.get("errors") or not result.get("data"):
-            raise RuntimeError("Incomplete GitHub GraphQL response")
-        return result["data"]
-
-    def get(self, path):
-        return self._request("GET", path)
-
-    def post(self, path, payload):
-        return self._request("POST", path, payload)
-
-    def delete(self, path, payload=None):
-        return self._request("DELETE", path, payload)
-
-    def pages(self, path, key=None):
-        rows = []
-        for page in range(1, 101):
-            value = self.get(path + ("&" if "?" in path else "?") + f"per_page=100&page={page}")
-            if key and (not isinstance(value, dict) or key not in value):
-                raise RuntimeError("Missing GitHub page data")
-            items = value[key] if key else value
-            if not isinstance(items, list):
-                raise RuntimeError("Incomplete GitHub page")
-            rows.extend(items)
-            if len(items) < 100:
-                if key and value.get("total_count", 0) > len(rows):
-                    raise RuntimeError("GitHub truncated results")
-                return rows
-        raise RuntimeError("Excessive GitHub pagination")
-
-    def exists(self, path):
-        try:
-            row = self.get("contents/" + quote(path, safe="/") + "?ref=dev")
-            return isinstance(row, dict) and row.get("type") == "file"
-        except FileNotFoundError:
-            return False
