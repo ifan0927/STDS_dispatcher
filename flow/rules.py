@@ -33,8 +33,9 @@ PRIORITY = {
     "moved": 1,
     "respec": 1,
     "decision": 2,
-    "approved": 3,
+    "approved": 3,  # 4 for a prototype
 }
+NEW = 5
 
 REWORK = ("changes", "moved", "respec", "conflict")
 
@@ -50,6 +51,7 @@ def project():
         "owner": None,
         "preview": None,
         "preview_request": None,
+        "yielded": False,  # an unanswered preview gave way, so a new issue goes first
         "batches": {},
         "tickets": {},
         "notices": {},
@@ -1230,7 +1232,7 @@ class Engine:
             kind = (item["resume"] or {}).get("kind")
             if not kind and (moved or busy >= 2) or carried and kind != "moved":
                 continue
-            rank = PRIORITY[kind] + (kind == "approved" and item["gate"] == "prototype") if kind else 5
+            rank = PRIORITY[kind] + (kind == "approved" and item["gate"] == "prototype") if kind else NEW
             waiting.append((rank, item["batch"], item["order"], n))
         return waiting
 
@@ -1238,25 +1240,50 @@ class Engine:
         if self.free() or self.p["preview_request"]:
             return
         waiting = self.candidates()
-        if waiting:
-            return await self.launch(self.items[min(waiting)[3]])
-        # Nothing else needs the checkout, so it can show a prototype that waits for its walkthrough.
+        first = min(waiting) if waiting else None
+        if first and first[0] < NEW:
+            return await self.launch(self.items[first[3]])
+        # A prototype that holds up other issues is shown before new work starts, any other one
+        # only when nothing else needs the checkout.
+        shows = self.prototypes()
+        urgent = [x for x in shows if self.blocks(x[0])]
+        if first and (self.p.get("yielded") or not urgent):
+            self.p["yielded"] = False
+            return await self.launch(self.items[first[3]])
+        if shows:
+            await self.open_preview(*(urgent or shows)[0])
+
+    def prototypes(self):
+        """Issues whose prototype waits for its walkthrough and can be shown, in batch order."""
+        found = []
         for item in sorted(self.items.values(), key=lambda i: (i["batch"], i["order"])):
             p = self.pr(item) or {}
-            if (
-                item["phase"] != "gate"
-                or item["gate"] != "prototype"
-                or p.get("error")
-                or not p.get("sha")
-            ):
+            if item["phase"] != "gate" or item["gate"] != "prototype" or p.get("error"):
                 continue
-            if item["no_preview"] != p["sha"]:
-                return await self.open_preview(item, p)
+            if p.get("sha") and item["no_preview"] != p["sha"]:
+                found.append((item, p))
+        return found
+
+    def blocks(self, item):
+        """Whether an issue that has not started waits for this prototype."""
+        return any(
+            i["phase"] == "queued" and item["n"] in (self.row(n) or {}).get("prototypes", [])
+            for n, i in self.items.items()
+            if n in self.members
+        )
 
     async def open_preview(self, item, p):
-        got = await self.fx("preview_start", run=item["run"])
+        # New work may be waiting behind it, so neither a refusal nor an error is retried forever.
+        try:
+            got = await self.fx("preview_start", run=item["run"])
+        except StepFailed:
+            if item["balked"] + 1 < FAULTS:
+                item["balked"] += 1
+                raise
+            got = {"refused": "failed"}
         if not got.get("refused"):
             self.p["preview"] = {"n": item["n"], "since": self.now}
+            item["balked"] = 0
             self.hit("preview")
             return
         item["balked"] += 1
@@ -1367,14 +1394,16 @@ class Engine:
             if open_ and not gone and there.get("status") == "ready" and not item["shown"]:
                 item["shown"] = True
                 self.turn(item, "prototype", item["event"]["key"], self.f.get("preview_url"))
-            # Others wait at most half an hour for an answer. Once idle again, the preview comes back.
+            # Others wait at most half an hour for an answer. After one new issue the preview comes back.
             over = request == "stop" or not open_ or gone or age >= PREVIEW_LIMIT
-            over = over or (age >= PREVIEW_YIELD and bool(self.candidates()))
+            gives = not over and age >= PREVIEW_YIELD and bool(self.candidates())
+            over = over or gives
             if open_ and (request == "stop" or (gone and age < PREVIEW_YIELD)):
                 self.blind(item, self.pr(item) or {})
             if over:
                 await self.fx("preview_stop")
                 self.p["preview"] = None
+                self.p["yielded"] = gives
                 self.p["preview_request"] = None if request in ("stop", pv["n"]) else request
             elif request == pv["n"]:
                 self.p["preview_request"] = None

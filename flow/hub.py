@@ -265,7 +265,7 @@ class Facts:
         return {
             "state": row["state"], "digest": spec.digest(row["title"], row["body"]), "trusted": True,
             "holds": spec.holds(row["body"]), "invalid": None, "waits": [], "resume_waits": [],
-            "resume_after": [], "needs": [], "open_prs": [], "stage": None, "merged": False,
+            "resume_after": [], "prototypes": [], "needs": [], "open_prs": [], "stage": None, "merged": False,
             "ours": row.get("author") in (OWNER, BOT, APP), "title": row["title"],
         }  # fmt: skip
 
@@ -283,7 +283,8 @@ class Facts:
             out["needs"] = sorted({x for seq in graph.values() for x in seq})
             out["resume_after"] = graph["resume"]
             out["waits"] = [f"#{x} 合併" for x in graph["merged"] if not self.merged(x)]
-            out["waits"] += [f"#{x} 原型通過" for x in graph["prototype"] if not self.passed(x)]
+            out["prototypes"] = [x for x in graph["prototype"] if not self.passed(x)]
+            out["waits"] += [f"#{x} 原型通過" for x in out["prototypes"]]
             out["resume_waits"] = [f"#{x} 合併" for x in graph["resume"] if not self.merged(x)]
         if not item or item["spec"] != out["digest"]:
             since = item["trusted_at"] if item else batch["created"]
