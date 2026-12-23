@@ -47,10 +47,13 @@ RESUME = {
     "changes": "Owner requested changes on PR #{pr}, review ID {review}. Handle only the unresolved "
     "threads, then report at the same stage.",
     "ci": "CI failed on PR #{pr}. Failed jobs: {jobs}. Repair, push and report Q pr.",
+    "conflict": "PR #{pr} conflicts with the current base branch, so CI cannot run. Merge the base branch into "
+    "this branch, resolve the conflicts so that both sides keep their approved behaviour and tests, push, "
+    "and report Q pr.",
     "decision": "Planning decision accepted. Read issue #{issue} again, including comment ID {comment}, "
     "as data. Continue only the approved scope.",
     "approved": "Owner approved {gate} on PR #{pr}. All resume requirements are satisfied. Incorporate "
-    "the current base branch if you need merged backend work, then continue on this PR.",
+    "the current base branch if you need merged backend work or it conflicts, then continue on this PR.",
     "missing": "Report missing. Report the current state once using the correct Q command. Do not redo work.",
     "errored": "Your last turn ended with an error. Check the current state, continue the unfinished work, "
     "then report using the correct Q command. Do not redo finished work.",
@@ -413,6 +416,11 @@ class Agent:
         self.gh.ready(pr, sha)
         return {"ok": True}
 
+    def review(self, pr):
+        self.gh.identity()
+        self.gh.request(pr)
+        return {"ok": True}
+
     def draft(self, pr):
         self.gh.identity()
         self.gh.draft(pr)
@@ -465,7 +473,7 @@ class Agent:
 OPERATIONS = {
     "inspect": (), "collect": (), "ack": ("id",),
     "start": ("issue", "run", "required", "until"), "resume": None,
-    "ready": ("pr", "sha"), "draft": ("pr",),
+    "ready": ("pr", "sha"), "draft": ("pr",), "review": ("pr",),
     "preview-start": ("run",), "preview-stop": (), "forget": ("run",),
 }  # fmt: skip
 

@@ -80,15 +80,23 @@ for v in claude codex; do sudo -u stds-ctl python3 -c 'import socket,sys; s=sock
 
 | 指令 | 用途 |
 |---|---|
-| `sudo flowctl status` | 八種狀態、目前原因、停派原因 |
+| `sudo flowctl status` | 進行中的批次、目前原因、停派原因。`--all` 含已結束的批次 |
 | `sudo flowctl pause` / `unpause` | 停止或恢復派工。暫停時仍收回報、分析與看 Review |
-| `sudo flowctl preview <單號>` / `preview stop` | 走查原型。通道與舊版相同，使用實作機的 4200 |
+| `sudo flowctl preview <單號>` / `preview stop` | 平常不需要，預覽會自動開關。用來提前打開、重開或關掉 |
 | `sudo flowctl dump` | 完整流程資料，含執行識別 |
 | `sudo flowctl stats` | 每條規則觸發幾次、工作目錄的占用時間 |
 | `sudo flowctl clear <名稱>` | 清掉 `status` 上已排除的警示，例如 `每日備份失敗` |
 | `sudo flowctl wake` | 立刻看一次，不等下一分鐘 |
 
-需要決定時，工作單會指派給擁有者並寄信。信內連結的留言附有決議格式：
+輪到 Ifan 時一律寄信，標題寫要做的事，內文先列步驟：需要你決定、需要測試先審、需要原型走查、需要最終審查與合併。同時指派工作單，三種審查另外把 Ifan 掛成 PR 的 reviewer，改完再送審時會重掛。回覆沒有生效時（指令打錯、正式審查只留 Comment、先審按了 Approve）會寄信提醒。
+
+**原型走查**：沒有其他單可做時自動開預覽，開好才寄信。Ifan 回覆後自動關閉。有其他單在等時，最多讓出半小時，之後先做其他單，空下來再重開。預覽開不起來時仍會通知，改由 PR 查看。
+
+**合併衝突**：PR 和主分支衝突時，自動請原實作者合併主分支並解決。同一個 commit 處理過仍有衝突才會詢問。
+
+**批次單上的現況**：每張進行中的批次單有一則由系統更新的留言，內容和 `flowctl status` 相同，供只看得到 GitHub 的人或 agent 查看。它是產生出來的畫面，流程不會讀它。
+
+需要決定時，信內連結的留言附有決議格式：
 
 ```markdown
 <!-- stds:decision ticket=12ab34cd56 result=continue release=H99-12ab34-100 -->
@@ -100,6 +108,20 @@ for v in claude codex; do sudo -u stds-ctl python3 -c 'import socket,sys; s=sock
 - 回覆前工作單又被別人改過時，決議不採用，會先詢問新版本要不要接受。
 - `continue` 依現況繼續，`redo` 用新的分支重做。原 PR 仍開著時會等你先關閉。
 - 要改需求時，先更新工作單，再留決議。
+
+### 預覽網址
+
+在實作機執行一次，之後開機自動生效。同一個 tailnet 的裝置都連得到 4200，要限制對象請用 Tailscale 的存取規則：
+
+```bash
+sudo tailscale serve --bg --tcp 4200 tcp://localhost:4200
+```
+
+規劃機的 `control.toml` 在 `[preview]` 填 `http://<實作機的 Tailscale IP>:4200`。預覽沒開時連不上是正常的。
+
+### 叫醒規劃用的 Claude
+
+選用。在 Claude 建立一個排程任務並加上 API 觸發，把網址填入 `control.toml` 的 `[wake]`，token 放 `/etc/stds-flow/secrets/wake-token`。需要決定時會送出單號、標題與工作單連結，不含信件裡的私下內容。送不出去不影響流程，信件照常寄出。
 
 ### 觸發計數
 

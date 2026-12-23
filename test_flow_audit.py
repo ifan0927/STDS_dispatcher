@@ -39,6 +39,9 @@ class Steps(Acceptance):
             if issue:
                 w["issues"][str(n)]["state"] = "closed"
 
+    def skip(self, seconds):
+        flowsim.SKEW[0] += seconds
+
     def state(self, n):
         return self.s.request("dump")["items"][str(n)]
 
@@ -937,8 +940,6 @@ class Third(Steps):
         self.go()
         self.s.until(lambda: self.mails("連續失敗") or self.mails("無法開始"), 60)
 
-
-del Acceptance, Steps
 
 if __name__ == "__main__":
     unittest.main()

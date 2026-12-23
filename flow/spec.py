@@ -212,6 +212,33 @@ def decisions(comments, ticket, owner, app):
     return result
 
 
+# The board on the batch issue
+
+STATUS = "<!-- stds:status v=2 -->"
+
+
+def status(waiting, rows, faults):
+    """Generated from the flow. Nobody edits it and nothing reads it back."""
+    mine = [f"#{r['issue']}" for r in rows if r["state"] in ("等 Ifan", "等先審")]
+    lines = [
+        STATUS,
+        "**目前狀態**（系統自動更新，只供查看）",
+        "",
+        f"- 派工：{waiting or '可派下一張'}",
+        f"- 等 Ifan：{'、'.join(mine) or '沒有'}",
+    ]
+    if faults:
+        lines.append(f"- 有 {faults} 項步驟正在重試，細節在主機的 `flowctl status`")
+    lines += ["", "| 單 | 狀態 | 原因 | PR | 待答 ticket |", "|---|---|---|---|---|"]
+    for r in rows:
+        pr = f"#{r['pr']}" if r["pr"] else ""
+        ticket = f"`{r['ticket']}`" if r["ticket"] else ""
+        lines.append(
+            f"| #{r['issue']} | {r['state']} | {r['reason'].replace('|', '/')} | {pr} | {ticket} |"
+        )
+    return "\n".join(lines)
+
+
 # The one comment per issue on the batch issue
 
 _ITEM = "<!-- stds:item v=2 issue={} -->"

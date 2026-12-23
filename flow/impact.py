@@ -95,7 +95,8 @@ def program_rules(event, members):
     hard = []
     for f in event.get("findings") or []:
         for n in f["targets"]:
-            if n == event["n"]:
+            # A note asks for nothing. Both models still read it and may find more in it.
+            if n == event["n"] or f.get("kind") == "note":
                 continue
             row = members.get(str(n))
             if "驗收條件" in f["sections"]:
@@ -296,7 +297,7 @@ def combine(sheets, data, hard, c):
     affected = {}
     for f in data["event"].get("findings") or []:
         for n in f["targets"]:
-            if n != data["event"]["n"]:
+            if n != data["event"]["n"] and f.get("kind") != "note":
                 affected.setdefault(n, set()).update(f["sections"])
     for n in data["event"].get("dependents", []):
         affected.setdefault(n, set()).add("相依")

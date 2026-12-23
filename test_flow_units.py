@@ -482,7 +482,7 @@ class Stats(unittest.TestCase):
             "gate-tests",
             "gate-prototype",
         }
-        names |= {m for m in re.findall(r'f"([a-z]+)-\{', text) if m not in ("ask",)}
+        names |= {m for m in re.findall(r'f"([a-z]+)-\{', text) if m not in ("ask", "turn")}
         body = text[text.index("def count(") : text.index("async def restrain")]
         names |= set(re.findall(r'"([a-z]+(?:-[a-z]+)?)": ', body)) | {"hold"}
         for call in re.findall(r"self\.ask\((.*?)\n\s*\)", text, re.S):

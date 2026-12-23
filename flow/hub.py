@@ -19,7 +19,7 @@ import jwt
 
 import deps
 from board import stage
-from flow import impact, spec
+from flow import impact, mail, spec
 from github import Api
 from issues import _login, _repo
 from target import APP, BASE, BOT, NAME, ORG, OWNER, REPO
@@ -266,7 +266,7 @@ class Facts:
             "state": row["state"], "digest": spec.digest(row["title"], row["body"]), "trusted": True,
             "holds": spec.holds(row["body"]), "invalid": None, "waits": [], "resume_waits": [],
             "resume_after": [], "needs": [], "open_prs": [], "stage": None, "merged": False,
-            "ours": row.get("author") in (OWNER, BOT, APP),
+            "ours": row.get("author") in (OWNER, BOT, APP), "title": row["title"],
         }  # fmt: skip
 
     def issue(self, n, batch):
@@ -306,7 +306,7 @@ class Facts:
         out = {
             "number": p["number"], "state": p["state"], "draft": p["draft"], "sha": p["sha"],
             "valid": p["author"] == BOT and p["branch"] == item["branch"] and n in p["linked"],
-            "body": described(p["body"]),
+            "body": described(p["body"]), "conflict": p["conflict"],
             "by_owner": p["by"] == OWNER, "reviews": [], "checks": {"status": "pending"}, "proof": False,
         }  # fmt: skip
         if item["phase"] in ("running", "analysing") and p["state"] == "open":
@@ -417,6 +417,9 @@ class Hub:
             entries.pop()
         self._post(batch, spec.item_comment(n, [text, *entries]))
 
+    def status(self, batch, text):
+        self._post(batch, "\n".join([spec.STATUS, *(public(x) for x in text.splitlines()[1:])]))
+
     def resolved(self, batch, n, ticket, comments, keys):
         """Note the owner's answer beside the result that asked for it."""
         old = self._find(batch, spec.item_marker(n))
@@ -477,9 +480,8 @@ class Hub:
     def remote(self, op, data):
         return self.call(op, data)
 
-    def send_mail(self, key, n, subject, lines):
-        link = f"https://github.com/{REPO}/issues/{n}" if n else f"https://github.com/{REPO}/issues"
-        self.mailer(f"[STDS] {subject}（{key[-10:]}）", "\n".join([*lines, "", link]), key)
+    def send_mail(self, key, n, subject, lines, steps=()):
+        self.mailer(f"[STDS] {subject}", *mail.render(subject, steps, lines, n), key)
 
     # Material for one analysis
 
@@ -603,12 +605,13 @@ def reply(op, code, out):
 
 
 def smtp(c):
-    def send(subject, text, key):
+    def send(subject, text, html, key):
         m = EmailMessage()
         m["Subject"], m["From"], m["To"] = subject, c["from"], c["to"]
         # A repeated step reuses the ID, so a duplicate is recognisable.
         m["Message-ID"] = f"<{spec.sha([REPO, key])[:32]}@{c['from'].partition('@')[2]}>"
         m.set_content(text)
+        m.add_alternative(f"<!doctype html><html><body>{html}</body></html>", subtype="html")
         kind = smtplib.SMTP_SSL if c.get("tls", "ssl") == "ssl" else smtplib.SMTP
         with kind(c["host"], int(c["port"]), timeout=30) as server:
             if c.get("tls", "ssl") == "starttls":
@@ -620,4 +623,25 @@ def smtp(c):
     return send
 
 
-__all__ = ["App", "Facts", "Hub", "smtp", "ssh", "ORG"]
+def rouser(url, token):
+    """Start the planner's Claude task. It gets a pointer to GitHub, never the private lines of a mail."""
+
+    def call(text):
+        request = urllib.request.Request(
+            url, json.dumps({"text": text}).encode(), method="POST",
+            headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                     "anthropic-version": "2023-06-01", "anthropic-beta": "experimental-cc-routine-2026-04-01"},
+        )  # fmt: skip
+        try:
+            with urllib.request.urlopen(request, timeout=30) as r:
+                r.read()
+        except OSError as exc:
+            # The reason only. An error text could repeat the request.
+            raise RuntimeError(
+                f"Claude task not started: {getattr(exc, 'code', type(exc).__name__)}"
+            ) from None
+
+    return call
+
+
+__all__ = ["App", "Facts", "Hub", "rouser", "smtp", "ssh", "ORG"]

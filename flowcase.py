@@ -5,7 +5,7 @@ import time
 import unittest
 
 import flowsim
-from flow import recover
+from flow import recover, spec
 from target import APP, BOT, OWNER
 
 DEPS = "## 目標\n\n做 {n}。\n\n## 驗收條件\n\n- [ ] 可用\n\n## 參考\n\n舊說明。\n\n## 相依\n\n{deps}\n\n## 等級\n\n{level}\n"
@@ -205,7 +205,16 @@ class Acceptance(unittest.TestCase):
         self.wait(n, "已結案")
 
     def comments(self, n, author=APP):
-        return [c["body"] for c in self.w.read()["issues"][str(n)]["comments"] if c["author"] == author]
+        rows = [c["body"] for c in self.w.read()["issues"][str(n)]["comments"] if c["author"] == author]
+        return [c for c in rows if not c.startswith(spec.STATUS)]
+
+    def board(self, n=900):
+        rows = [c["body"] for c in self.w.read()["issues"][str(n)]["comments"]]
+        return [c for c in rows if c.startswith(spec.STATUS)]
+
+    def alerts(self):
+        """Mails about anything except a normal turn to review."""
+        return [m for m in self.mails() if not m["key"].startswith("turn-")]
 
     def ticket(self, n):
         self.s.until(lambda: any("stds:question" in c for c in self.comments(n)))

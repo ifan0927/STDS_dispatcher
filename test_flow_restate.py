@@ -194,7 +194,7 @@ class Flow(Acceptance):
         self.wait(99, "等 CI")
         self.deliver(127)
         self.wait(127, "等 CI")
-        self.assertEqual(len(self.mails("127")), 0)
+        self.assertFalse([m for m in self.alerts() if "127" in m["subject"]])
 
     def test_07_a_low_score_passes_without_touching_any_issue(self):
         self.issue(99)
@@ -208,7 +208,7 @@ class Flow(Acceptance):
         self.wait(99, "等 CI")
         self.assertEqual(self.body(100), text)
         self.assertFalse(self.log("edit "))
-        self.assertFalse(self.mails())
+        self.assertFalse(self.alerts())
         self.assertIn("影響 #100", self.s.request("dump")["project"]["weekly"][0]["text"])
         self.approve(pr, 99)
         self.running(100)
@@ -359,7 +359,7 @@ class Flow(Acceptance):
         self.question(99)
         self.s.until(lambda: self.log("resume 99 Planning decision accepted"))
         self.assertTrue(any("依文件作答" in c for c in self.comments(99)))
-        self.assertFalse(self.mails())
+        self.assertFalse(self.alerts())
         pr = self.checkpoint(99, "tests")
         self.wait(99, "等先審")
         self.review(pr, "COMMENTED", "少了邊界案例")
@@ -607,7 +607,7 @@ class Flow(Acceptance):
         self.wait(99, "等 CI")
         dump = self.s.request("dump")
         self.assertEqual(len(dump["project"]["weekly"]), 1)
-        self.assertFalse(self.mails())
+        self.assertFalse(self.alerts())
 
 
 if __name__ == "__main__":

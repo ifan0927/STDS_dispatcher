@@ -22,6 +22,16 @@ user = "sender@example.com"
 from = "sender@example.com"
 to = "owner@example.com"
 
+[preview]
+# The address in the walkthrough mail. The implementation host serves port 4200 to the tailnet only:
+#   sudo tailscale serve --bg --tcp 4200 tcp://localhost:4200
+url = "http://100.x.y.z:4200"
+
+# Optional. Starts a Claude scheduled task (API trigger) whenever a decision is needed.
+# The token goes into secrets/wake-token. Without this section only the mail is sent.
+# [wake]
+# url = "https://api.anthropic.com/v1/claude_code/routines/trig_.../fire"
+
 [score]
 claude = "/run/stds-score/claude.sock"
 codex = "/run/stds-score/codex.sock"

@@ -85,6 +85,10 @@
 - **已修（5 項）**：S02、S06、S11、S12、S14。測試為 `test_flow_audit.py` 的 `Third`，修正前全部失敗。S14 修的是「每次呼叫都失敗卻不通知」，無法快轉的分支由 Ifan 收到通知後處理。
 - **不修（9 項）**：S01、S03、S04、S05、S07、S08、S09、S10、S13。都需要在執行中途改單、改 PR 說明、更新分支、誤關或誤開。
 
+2026-12-23 在 `STDS_sandbox` 以真的 GitHub、Paseo、兩家模型與 SMTP 演練兩批共 6 張單，全部由 Ifan 核准並合併。走過測試先審、提問、扣住與解除、原型走查、`Resume-after`、退回修改與解決衝突。CI 失敗修復、重做、額度用完與當機恢復仍只有模擬測試，舊系統查詢未在主機上跑過。
+
+演練後的調整（通知信、自動掛 reviewer、自動預覽、衝突處理、現況留言、無效回覆提醒、叫醒 Claude）由 `test_flow_use.py` 驗證，尚未在主機上跑過。
+
 已由 Paseo 0.21.6 的原始碼確認：`create_agent` 開出的 session 帶有 `paseo.parent-agent-id`，`ls --json` 列出 `provider/model` 與建立時間。互審因此能檢查上層、廠牌與先後，但查不到它讀過哪些 commit，這部分仍靠 coordinator 規則。
 
 尚未驗證，須在主機或演練時確認：

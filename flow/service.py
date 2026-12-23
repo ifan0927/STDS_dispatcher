@@ -4,6 +4,7 @@ Restate owns ordering, retries, waiting and recovery. rules.Engine owns the deci
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -24,14 +25,15 @@ from restate import (
 )
 
 from flow import impact, rules, spec
-from flow.hub import App, Hub, smtp, ssh
+from flow.hub import App, Hub, rouser, smtp, ssh
+from target import REPO
 
 log = logging.getLogger("stds-flow")
 KEY = "STDS"
 QUIET, BUSY = 60, 2
 SCORE_LIMIT = 300
 FACTS_NEED = ("phase", "pr", "passed", "spec", "batch", "branch", "trusted_at")
-REMOTE = {"start", "resume", "ready", "draft", "ack", "forget", "preview_start", "preview_stop"}
+REMOTE = {"start", "resume", "ready", "draft", "review", "ack", "forget", "preview_start", "preview_stop"}
 SHORT = timedelta(minutes=10)
 
 project = VirtualObject(
@@ -47,6 +49,8 @@ class Env:
     interval = QUIET
     busy = BUSY
     legacy = False
+    preview_url = None
+    rouse = None
 
     def __init__(self, path):
         c = self.c = tomllib.loads(Path(path).read_text())
@@ -62,6 +66,9 @@ class Env:
             return Hub(App(c["github"]["app_id"], folder / "app-key.pem"), call, smtp(mail))
 
         self.legacy = "legacy" in c["score"]
+        self.preview_url = c.get("preview", {}).get("url")
+        if c.get("wake", {}).get("url"):
+            self.rouse = rouser(c["wake"]["url"], (folder / "wake-token").read_text().strip())
         # Separate clients: an analysis may read while the project object writes.
         self.hub, self.reader = hub(), hub()
 
@@ -119,7 +126,9 @@ async def load(ctx):
     items = {}
     for key in sorted(await ctx.state_keys()):
         if key.startswith("item/"):
-            items[int(key[5:])] = await ctx.get(key, type_hint=dict)
+            # Fields added by a later version start with their defaults.
+            old = await ctx.get(key, type_hint=dict)
+            items[int(key[5:])] = {**rules.new_item(old["n"], old["batch"], old["order"], None), **old}
     return p, items
 
 
@@ -168,6 +177,10 @@ async def tick(ctx: ObjectContext, number: int) -> None:
             else:
                 ctx.object_send(notice, KEY, {**a, "attempt": 0})
             return None
+        if name == "rouse":
+            if env.rouse:
+                ctx.object_send(rouse, KEY, a)
+            return None
         if name in REMOTE:
             # Work starts at most once per look. A repeat must first pass every check again.
             tries = 1 if name in ("start", "resume") else 3
@@ -177,6 +190,7 @@ async def tick(ctx: ObjectContext, number: int) -> None:
     delay, spin = env.interval, await ctx.get("spin", type_hint=int) or 0
     try:
         facts = await step(ctx, "facts", lambda: env.hub.facts(view, now))
+        facts["preview_url"] = env.preview_url
         engine = rules.Engine(p, items, facts, fx)
         await engine.tick()
         p["tick_error"] = None
@@ -211,7 +225,10 @@ async def notice(ctx: ObjectContext, m: dict) -> None:
     """One mail. The assignment already happened, so a mail that never leaves loses nothing."""
     try:
         await step(
-            ctx, "mail", lambda: env.hub.send_mail(m["key"], m["n"], m["subject"], m["lines"]), attempts=2
+            ctx,
+            "mail",
+            lambda: env.hub.send_mail(m["key"], m["n"], m["subject"], m["lines"], m.get("steps", ())),
+            attempts=2,
         )
         p = {**rules.project(), **(await ctx.get("project", type_hint=dict) or {})}
         if p["faults"].pop("mail " + m["key"], None):
@@ -230,6 +247,18 @@ async def notice(ctx: ObjectContext, m: dict) -> None:
 
 
 @project.handler()
+async def rouse(ctx: ObjectContext, m: dict) -> None:
+    """Best effort. The mail went out already, so a planner that does not wake up loses nothing."""
+    with contextlib.suppress(rules.StepFailed):
+        await step(
+            ctx,
+            "rouse",
+            lambda: env.rouse(f"{m['subject']}\nhttps://github.com/{REPO}/issues/{m['n']}"),
+            attempts=2,
+        )
+
+
+@project.handler()
 async def control(ctx: ObjectContext, order: dict) -> dict:
     """Maintenance orders from the control account: pause, unpause, preview, wake, mail."""
     p, items = await load(ctx)
@@ -238,11 +267,16 @@ async def control(ctx: ObjectContext, order: dict) -> dict:
         p["paused"] = op == "pause"
     elif op == "preview":
         n = order["issue"]
+        if n in items and items[n]["phase"] == "analysing":
+            raise TerminalError(f"#{n} 還在影響分析，稍等再試", status_code=400)
         if n != "stop" and (
             n not in items or items[n]["phase"] != "gate" or items[n]["gate"] != "prototype"
         ):
             raise TerminalError("只有等原型走查的單可以預覽", status_code=400)
         p["preview_request"] = n
+        if n != "stop":
+            items[n].update(no_preview=None, balked=0)
+            ctx.set(f"item/{n}", items[n])
     elif op == "recover":
         # Claimed before anything is written on GitHub. Repeating it returns the same claim.
         busy = [n for n, i in items.items() if i["run"] or i["phase"] != "queued"]

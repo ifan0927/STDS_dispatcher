@@ -43,15 +43,24 @@ def http_json(sock, method, path, payload=None):
     return json.loads(raw) if raw else None
 
 
-def show(s):
+def show(s, everything=False):
     lines = [f"{'已暫停' if s['paused'] else '派工中'}　{s['waiting'] or '可派下一張'}"]
     if s["owner"]:
         lines.append(f"工作目錄：#{s['owner']}")
     if s["preview"] or s["preview_request"]:
         lines.append(f"預覽：{s['preview'] or '排隊中'}")
+    batch = None
+    old = [i for i in s["issues"] if not i.get("open", True)]
     for i in s["issues"]:
+        if i in old and not everything:
+            continue
+        if i.get("batch") != batch:
+            batch = i.get("batch")
+            lines.append(f"批次 #{batch}")
         pr = f"　PR #{i['pr']}" if i["pr"] else ""
         lines.append(f"#{i['issue']}　{i['state']}　{i['reason']}{pr}")
+    if old and not everything:
+        lines.append(f"已結束 {len({i['batch'] for i in old})} 批、{len(old)} 張，用 --all 查看")
     lines += [f"重試中：{k}　{v.get('error')}（{v['count']} 次）" for k, v in s["faults"].items()]
     if s["tick_error"]:
         lines.append("上一輪失敗：" + s["tick_error"])
@@ -66,6 +75,7 @@ def main(argv):
     sub = p.add_subparsers(dest="op", required=True)
     a = sub.add_parser("status", help="查看所有單")
     a.add_argument("--json", action="store_true")
+    a.add_argument("--all", action="store_true", help="包含已結束的批次")
     for name, text in (
         ("pause", "停止派新工作"), ("unpause", "恢復派工"), ("wake", "立刻看一次"), ("dump", "完整流程資料"), ("stats", "各規則觸發次數與工作目錄占用時間"),
         ("register", "向 Restate 註冊目前版本"), ("watch", "檢查輪詢是否停住"), ("doctor", "檢查所有連線"),
@@ -87,7 +97,7 @@ def main(argv):
 
     if args.op == "status":
         s = call("status")
-        return json.dumps(s, ensure_ascii=False, indent=2) if args.json else show(s)
+        return json.dumps(s, ensure_ascii=False, indent=2) if args.json else show(s, args.all)
     if args.op in ("pause", "unpause", "wake"):
         return json.dumps(call("control", {"op": args.op}))
     if args.op == "preview":

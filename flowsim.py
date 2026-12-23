@@ -131,10 +131,8 @@ class SimGitHub:
 
     def pr(self, n):
         p = self.world.read()["prs"][str(n)]
-        return {
-            k: p[k]
-            for k in ("number", "state", "draft", "by", "sha", "branch", "author", "body", "linked")
-        }
+        keys = ("number", "state", "draft", "by", "sha", "branch", "author", "body", "linked")
+        return {**{k: p[k] for k in keys}, "conflict": p.get("conflict") == p["sha"]}
 
     def reviews(self, n):
         return self.world.read()["prs"][str(n)]["reviews"]
@@ -152,6 +150,11 @@ class SimGitHub:
             assert p["sha"] == sha and p["checks"][sha]["status"] == "green"
             p["draft"] = False
             w["log"].append(f"ready {n}")
+
+    def request(self, n):
+        assert self.actor == BOT
+        with self.world.open() as w:
+            w["log"].append(f"review {n}")
 
     def draft(self, n):
         with self.world.open() as w:
@@ -177,7 +180,8 @@ class SimGitHub:
             }
             w["issues"][n]["comments"].append(row)
             w["log"].append(f"comment {n} {payload['body'].splitlines()[0]}")
-        crash(self.world.path, "comment")
+        if not payload["body"].startswith("<!-- stds:status"):
+            crash(self.world.path, "comment")
         with self.world.open() as w:
             lost = w.pop("lose_receipt", None)
             if lost is not None:
@@ -334,7 +338,7 @@ class SimPreview:
         pass
 
     def status(self, run):
-        return "ready"
+        return self.world.read().get("preview", "ready")
 
     def start(self, run):
         with self.world.open() as w:
@@ -396,6 +400,7 @@ def sheet(prompt, scores=None, **extra):
 class SimEnv:
     interval, busy = 1, 0.2
     legacy = True
+    preview_url = "http://preview.test:4200"
 
     def __init__(self, folder):
         from flow import hub, rules
@@ -410,12 +415,17 @@ class SimEnv:
         world = self.world = World(Path(folder, "world.json"))
         _, call = host(folder)
 
-        def mail(subject, text, key):
+        def mail(subject, text, html, key):
             if "mail" in world.read()["down"]:
                 raise RuntimeError("simulated outage: mail")
             with world.open() as w:
-                w["mails"].append({"subject": subject, "text": text, "key": key})
+                w["mails"].append({"subject": subject, "text": text, "html": html, "key": key})
 
+        def rouse(text):
+            with world.open() as w:
+                w["log"].append("rouse " + text)
+
+        self.rouse = rouse
         self.hub = Hub(SimGitHub(world, APP), call, mail)
         self.reader = Hub(SimGitHub(world, APP), call, mail)
 

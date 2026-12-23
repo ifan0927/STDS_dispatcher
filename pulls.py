@@ -5,7 +5,7 @@ from datetime import datetime
 from urllib.parse import urlencode
 
 from issues import _login, _repo
-from target import BASE, BOT, ORG, REPO
+from target import BASE, BOT, ORG, OWNER, REPO
 
 WORKFLOWS = {
     ".github/workflows/ci.yml": ("快段", "慢段"),
@@ -15,7 +15,7 @@ PR_QUERY = _repo("""
 query($number:Int!, $cursor:String) {
   repository(owner:"@ORG",name:"@NAME") {
     pullRequest(number:$number) {
-      id number state isDraft createdAt headRefOid headRefName baseRefName
+      id number state isDraft mergeable createdAt headRefOid headRefName baseRefName
       headRepository { nameWithOwner }
       repository { nameWithOwner }
       author { ...Who } mergedBy { ...Who } body
@@ -113,6 +113,7 @@ class Pulls:
             "node": p["id"],
             "state": p["state"].lower(),
             "draft": p["isDraft"],
+            "conflict": p["state"] == "OPEN" and p["mergeable"] == "CONFLICTING",
             "by": _login(p["mergedBy"]),
             "sha": p["headRefOid"],
             "branch": p["headRefName"],
@@ -252,6 +253,17 @@ class Pulls:
             and updated["state"] == "OPEN",
             "Unexpected PR after ready; verify on GitHub",
         )
+
+    def request(self, number):
+        """Put the PR on the owner's review list, also when an earlier review was already given."""
+        p = self.pr(number)
+        _require(p["author"] == BOT, "Unexpected PR before the review request")
+        if p["state"] == "open":
+            row = self.post(f"pulls/{number}/requested_reviewers", {"reviewers": [OWNER]}) or {}
+            _require(
+                OWNER in [_login(x) for x in row.get("requested_reviewers") or []],
+                "Reviewer not requested",
+            )
 
     def draft(self, number):
         """Take a PR back from formal review. Repeating it is harmless."""

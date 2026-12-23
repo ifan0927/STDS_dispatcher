@@ -8,7 +8,7 @@ and leaves the issue where it was, so the next wake-up tries again.
 import json
 from datetime import datetime, timedelta, timezone
 
-from flow import impact, spec, stats
+from flow import impact, mail, spec, stats
 
 TAIPEI = timezone(timedelta(hours=8))
 TERMINAL = ("done", "cancelled")
@@ -19,6 +19,7 @@ MAX_REPAIRS = 3
 QUOTA_RETRY = 900
 QUOTA_NOTICE = 6 * 3600
 PREVIEW_LIMIT = 7200
+PREVIEW_YIELD = 1800
 STUCK = 2400
 FAULTS = 5
 CALL_LIMIT = 300
@@ -28,13 +29,14 @@ PRIORITY = {
     "errored": 1,
     "changes": 1,
     "ci": 1,
+    "conflict": 1,
     "moved": 1,
     "respec": 1,
     "decision": 2,
     "approved": 3,
 }
 
-REWORK = ("changes", "moved", "respec")
+REWORK = ("changes", "moved", "respec", "conflict")
 
 
 class StepFailed(Exception):
@@ -62,6 +64,7 @@ def project():
         "offline": None,
         "recovering": None,
         "tick_error": None,
+        "views": {},
     }
 
 
@@ -75,6 +78,7 @@ def new_item(n, batch, order, digest):
         "resume": None, "used": [], "repairs": {}, "last_repair": None,
         "since": 0, "missing_since": None, "merged_since": None, "respec": False, "assigned": None,
         "trusted_at": 0, "settle": None, "redo": False, "need": None, "handled": [], "carry": [], "sheets": None,
+        "shown": False, "no_preview": None, "balked": 0,
     }  # fmt: skip
 
 
@@ -94,6 +98,8 @@ def display(item, waits):
     if phase == "owner":
         return "等 Ifan", item["reason"] or "需要決定"
     if phase == "gate":
+        if item["gate"] == "prototype" and not item["shown"]:
+            return "等先審", "原型走查，空出來就開預覽"
         return "等先審", {"tests": "測試", "prototype": "原型走查"}[item["gate"]]
     if phase == "ci":
         return "等 CI", item["reason"] or ""
@@ -150,6 +156,7 @@ class Engine:
         await self.guard("preview", self.previews)
         if still and self.positions() == before:
             await self.guard("dispatch", self.dispatch)
+        await self.guard("view", self.view)
         await self.guard("close", self.close_batches)
         self.weekly()
         self.reachable()
@@ -157,6 +164,8 @@ class Engine:
             await self.guard(f"assign #{n}", self.assignment, self.items[n])
         for m in self.mail:
             await self.fx("mail", **m)
+            if m["key"].startswith("ask-"):
+                await self.fx("rouse", key=m["key"], n=m["n"], subject=m["subject"])
         stats.use(self.p, self.items, self.f["agent"], self.now)
         self.p["last_tick"] = self.p["last_ok"] = self.now
         old = self.now - 60 * 86400
@@ -175,15 +184,28 @@ class Engine:
 
     def board(self):
         """What a status query shows. GitHub titles and links are looked up by number, not copied."""
-        rows = []
+        rows, live = [], {b["number"] for b in self.f["batches"]}
+        live |= {b["number"] for b in self.f["batch_errors"]}
         for n, item in sorted(self.items.items(), key=lambda x: (x[1]["batch"], x[1]["order"])):
             state, reason = display(item, self.waits(item) if item["phase"] == "queued" else [])
             if item["phase"] not in TERMINAL and self.version_ticket(n):
                 state, reason = "等 Ifan", "內容被其他人修改，等你確認"
             rows.append(
-                {"issue": n, "state": state, "reason": reason, "pr": item["pr"], "ticket": item["ticket"]}
-            )
+                {"issue": n, "state": state, "reason": reason, "pr": item["pr"], "ticket": item["ticket"],
+                 "batch": item["batch"], "open": item["batch"] in live or item["phase"] not in TERMINAL}
+            )  # fmt: skip
         return {"waiting": self.free(), "issues": rows}
+
+    async def view(self):
+        """The same board as one comment on each open batch, for whoever can only see GitHub."""
+        board = self.board()
+        for b in self.f["batches"]:
+            no = str(b["number"])
+            rows = [i for i in board["issues"] if i["batch"] == b["number"]]
+            text = spec.status(board["waiting"], rows, len(self.p["faults"]))
+            if self.p["views"].get(no) != spec.sha(text):
+                await self.fx("status", batch=b["number"], text=text)
+                self.p["views"][no] = spec.sha(text)
 
     async def guard(self, name, step, *args):
         """One failing issue or service must not stop the others."""
@@ -199,17 +221,31 @@ class Engine:
                     ["系統會繼續重試，沒有放行任何工作。", "原因：" + row["error"]],
                 )  # fmt: skip
 
-    def notice(self, key, n, subject, lines, legacy=False):
-        """Queue one mail per key. Assignment follows from the issue state.
+    def notice(self, key, n, subject, lines, legacy=False, steps=()):
+        """Queue one mail per key. Assignment follows from the issue state. steps say what to do.
 
         legacy asks for a look at the old system first. Its findings appear in this mail only.
         """
         if key not in self.p["notices"]:
             self.p["notices"][key] = self.now
             kind = key.partition("-")[0]
-            if kind != "ask":
+            if kind not in ("ask", "turn"):
                 self.hit(kind)
-            self.mail.append({"key": key, "n": n, "subject": subject, "lines": lines, "legacy": legacy})
+            self.mail.append(
+                {"key": key, "n": n, "subject": subject, "lines": lines, "legacy": legacy, "steps": list(steps)}
+            )  # fmt: skip
+
+    def decision(self, ticket, n, brief, title, lines, url, legacy=False):
+        subject = f"#{n} 需要你決定：" + brief.removeprefix(f"#{n} ")
+        self.notice(f"ask-{ticket}", n, subject, [title, *lines], legacy, mail.ask(url))
+
+    def turn(self, item, kind, key, preview=None):
+        """The owner's turn at a review. One mail per version, with the exact clicks."""
+        n, title = item["n"], (self.row(item["n"]) or {}).get("title") or ""
+        self.notice(
+            f"turn-{n}-{key}", n, f"#{n} {mail.TURNS[kind]}：{title}",
+            [f"PR：{mail.LINK}/pull/{item['pr']}"], steps=mail.turn(kind, item["pr"], preview),
+        )  # fmt: skip
 
     def need(self, item, key):
         """Assign the issue for as long as this condition is seen, whatever happens to the mail."""
@@ -320,7 +356,7 @@ class Engine:
             if item["phase"] != "owner":
                 item["back"] = item["phase"]
             item.update(phase="owner", why=why, ticket=ticket, reason=title)
-        self.notice(f"ask-{ticket}", n, title, [*lines, *private, "", f"選項與回覆格式：{url}"])
+        self.decision(ticket, n, title, title, [*lines, *private], url)
 
     def version_ticket(self, n):
         for ticket, t in self.p["tickets"].items():
@@ -644,7 +680,8 @@ class Engine:
                 {"issue": n, "keys": keys, "placed": placed, "block": block,
                  "unknown": r["status"] != "scored" or bool(lost), "version": None},
             )  # fmt: skip
-            self.notice(f"ask-{ticket}", n, title, [*lines, "", f"選項與回覆格式：{url}"], legacy=True)
+            brief = ev["ask"]["question"][:40] if ev["type"] == "ask" else title
+            self.decision(ticket, n, brief, title, lines, url, legacy=True)
             held = "，扣住 " + "、".join(keys) if keys else ""
             done = f"等 Ifan 決定（ticket `{ticket}`）{held}"
         elif answer:
@@ -727,7 +764,16 @@ class Engine:
         if kind in ("pr", "late"):
             item.update(phase="ci", delivered=True, since=item["event_at"], missing_since=None)
         elif kind == "checkpoint":
-            item.update(phase="gate", gate=ev["gate"], since=item["event_at"])
+            item.update(
+                phase="gate",
+                gate=ev["gate"],
+                since=item["event_at"],
+                shown=False,
+                no_preview=None,
+                balked=0,
+            )
+            if ev["gate"] == "tests":
+                self.turn(item, "tests", ev["key"])
         elif kind == "gate-ok":
             item["passed"] = item["gate"]
             self.hit("gate-" + item["gate"])
@@ -857,7 +903,10 @@ class Engine:
             if item["gate"] and not item["delivered"]:
                 item["passed"] = None
             self.queue(item, "changes", pr=p["number"], review=review)
-        elif phase == "gate":
+            return
+        if phase in ("gate", "ci", "review"):
+            self.unheard(item, p, action)
+        if phase == "gate":
             if p["draft"] and p["valid"] and action == "approved":
                 item["approval"] = review
                 await self.begin(
@@ -877,6 +926,28 @@ class Engine:
                 self.need(item, "backend")
         elif phase in ("ci", "review"):
             await self.delivery(item, p)
+
+    def unheard(self, item, p, action):
+        """The newest review looks like an answer but has no effect. Say so instead of waiting in silence."""
+        mine = [r for r in p["reviews"] if r["sha"] == p["sha"] and r["submitted"] >= item["since"]]
+        if action or not mine or mine[-1]["id"] in item["used"]:
+            return
+        last, early = mine[-1], item["gate"] and not item["delivered"]
+        if last["state"] == "APPROVED" and not early:
+            return
+        kind = item["gate"] if early else "review"
+        if not early:
+            why = "你留了 Comment，但正式審查只認 `Approve` 和 `Request changes`。"
+        elif last["state"] == "APPROVED":
+            why = f"先審不看 Approve，要用 Comment 貼 `/{kind}-ok`。"
+        elif last["edited"]:
+            why = "編輯過的核准不算，請重新送一則。"
+        else:
+            why = f"系統認不得這則內容。通過要剛好是 `/{kind}-ok`，修改意見開頭不要用斜線。"
+        n = item["n"]
+        self.notice(
+            f"unheard-{last['id']}", n, f"#{n} 你的回覆還沒生效", [why], steps=mail.turn(kind, item["pr"])
+        )
 
     async def delivery(self, item, p):
         """A delivered PR stays valid only for the head and description that were analysed."""
@@ -907,11 +978,27 @@ class Engine:
             item["reason"] = "、".join(self.held(item["n"]))
             return
         item["reason"] = None
+        if p["conflict"]:
+            # GitHub runs no CI on it. The same commit twice means the implementer could not solve it.
+            mark = "conflict " + p["sha"]
+            if item["last_repair"] == mark:
+                await self.ask(
+                    item, "ci", f"#{item['n']} 的合併衝突解不開",
+                    [f"PR #{p['number']} 和主分支有衝突，實作端處理過仍未解決。`continue` 會再試一次。"],
+                )  # fmt: skip
+                return
+            item["last_repair"] = mark
+            self.queue(item, "conflict", pr=p["number"])
+            if not p["draft"]:
+                await self.fx("draft", pr=p["number"])
+            return
         if check["status"] == "green":
             item["missing_since"] = None
             if p["draft"]:
                 await self.fx("ready", pr=p["number"], sha=p["sha"])
-            item["phase"] = "review"
+            if item["phase"] != "review":
+                item["phase"] = "review"
+                self.turn(item, "review", f"{p['sha'][:10]}-{item['event_at']}")
             return
         item["phase"] = "ci"
         if check["status"] == "failed":
@@ -1120,9 +1207,8 @@ class Engine:
             return "實作機仍有 agent 在寫入"
         return None
 
-    async def dispatch(self):
-        if self.free() or self.p["preview_request"]:
-            return
+    def candidates(self):
+        """Everything that could use the checkout now, as (rank, batch, order, issue)."""
         # A delivered version nobody has analysed may still affect the others.
         moved = any(
             i["phase"] == "queued" and (i["resume"] or {}).get("kind") == "moved"
@@ -1140,8 +1226,43 @@ class Engine:
                 continue
             rank = PRIORITY[kind] + (kind == "approved" and item["gate"] == "prototype") if kind else 5
             waiting.append((rank, item["batch"], item["order"], n))
+        return waiting
+
+    async def dispatch(self):
+        if self.free() or self.p["preview_request"]:
+            return
+        waiting = self.candidates()
         if waiting:
-            await self.launch(self.items[min(waiting)[3]])
+            return await self.launch(self.items[min(waiting)[3]])
+        # Nothing else needs the checkout, so it can show a prototype that waits for its walkthrough.
+        for item in sorted(self.items.values(), key=lambda i: (i["batch"], i["order"])):
+            p = self.pr(item) or {}
+            if (
+                item["phase"] != "gate"
+                or item["gate"] != "prototype"
+                or p.get("error")
+                or not p.get("sha")
+            ):
+                continue
+            if item["no_preview"] != p["sha"]:
+                return await self.open_preview(item, p)
+
+    async def open_preview(self, item, p):
+        got = await self.fx("preview_start", run=item["run"])
+        if not got.get("refused"):
+            self.p["preview"] = {"n": item["n"], "since": self.now}
+            self.hit("preview")
+            return
+        item["balked"] += 1
+        if item["balked"] >= FAULTS:
+            self.blind(item, p)
+
+    def blind(self, item, p):
+        """No preview for this version. The walkthrough is still the owner's turn."""
+        item["no_preview"] = p.get("sha")
+        if not item["shown"]:
+            item["shown"] = True
+            self.turn(item, "prototype", item["event"]["key"])
 
     async def launch(self, item):
         """Reserve the checkout, then call. The same call is repeated until its result is known."""
@@ -1186,7 +1307,7 @@ class Engine:
                 for k, v in call["values"].items()
                 if k in ("pr", "review", "comment", "gate", "jobs")
             }
-            if call["kind"] not in ("changes", "ci", "approved"):
+            if call["kind"] not in ("changes", "ci", "approved", "conflict"):
                 values.pop("pr", None)
             got = await self.fx(
                 "resume",
@@ -1234,15 +1355,17 @@ class Engine:
             n = next((n for n, i in self.items.items() if i["run"] == there["run"]), None)
             pv = self.p["preview"] = {"n": n, "since": self.now}
         if pv:
-            item = self.items.get(pv["n"])
-            over = (
-                request == "stop"
-                or not item
-                or item["phase"] != "gate"
-                or self.now - pv["since"] >= PREVIEW_LIMIT
-                or not there
-                or there.get("status") in ("failed", "stopped")
-            )
+            item, age = self.items.get(pv["n"]), self.now - pv["since"]
+            gone = not there or there.get("status") in ("failed", "stopped")
+            open_ = bool(item) and item["phase"] == "gate"
+            if open_ and not gone and there.get("status") == "ready" and not item["shown"]:
+                item["shown"] = True
+                self.turn(item, "prototype", item["event"]["key"], self.f.get("preview_url"))
+            # Others wait at most half an hour for an answer. Once idle again, the preview comes back.
+            over = request == "stop" or not open_ or gone or age >= PREVIEW_LIMIT
+            over = over or (age >= PREVIEW_YIELD and bool(self.candidates()))
+            if open_ and (request == "stop" or (gone and age < PREVIEW_YIELD)):
+                self.blind(item, self.pr(item) or {})
             if over:
                 await self.fx("preview_stop")
                 self.p["preview"] = None
@@ -1266,6 +1389,9 @@ class Engine:
     async def assignment(self, item):
         phase = item["phase"]
         want = phase if phase in ("gate", "review", "owner") else None
+        if want == "gate" and item["gate"] == "prototype" and not item["shown"]:
+            want = None  # nothing to look at yet
+        turn = want in ("gate", "review") and item["pr"]
         if not want and any(t["issue"] == item["n"] for t in self.p["tickets"].values()):
             want = "ticket"
         want = want or item["need"]
@@ -1277,6 +1403,8 @@ class Engine:
         if item["assigned"]:
             await self.fx("assign", n=item["n"], on=False)
             item["assigned"] = None
+        if turn:
+            await self.fx("review", pr=item["pr"])
         if want:
             await self.fx("assign", n=item["n"], on=True)
         item["assigned"] = want
