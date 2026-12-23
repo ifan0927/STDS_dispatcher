@@ -843,6 +843,101 @@ class Second(Steps):
         self.assertTrue(spec.holds(self.body(100)))
 
 
+class Third(Steps):
+    """The third review, limited to a batch that runs while Ifan only reviews, merges and answers."""
+
+    def test_t02_a_dependency_added_with_an_answer_counts_after_the_checkpoint(self):
+        self.issue(98)
+        self.issue(99, "Resume-after: #98 merged", level=HARD)
+        self.issue(101)
+        self.batch(98, 99, 101)
+        self.go()
+        self.approve(self.deliver(98), 98)
+        pr = self.checkpoint(99, "tests")
+        self.wait(99, "等先審")
+        self.review(pr, "COMMENTED", "/tests-ok")
+        self.s.until(lambda: self.log("resume 99"))
+        self.question(99)
+        ticket, _ = self.ticket(99)
+        self.edit(99, lambda b: b.replace("#98 merged", "#98 merged\nResume-after: #101 merged"), OWNER)
+        self.decide(99, ticket)
+        self.settle(30)
+        self.assertEqual(len(self.log("resume 99")), 1)
+        self.approve(self.deliver(101), 101)
+        self.s.until(lambda: len(self.log("resume 99")) == 2)
+
+    def test_t06_a_merged_but_held_prototype_is_no_milestone(self):
+        self.issue(97)
+        self.issue(98, "Resume-after: #97 merged", title="原型走查：頁面")
+        self.issue(99)
+        self.issue(101, "Depends-on: #98 prototype-ok", "Depends-on: #99 merged")
+        self.batch(97, 98, 99, 101)
+        self.go()
+        self.approve(self.deliver(97), 97)
+        proto = self.checkpoint(98, "prototype")
+        self.wait(98, "等先審")
+        self.review(proto, "COMMENTED", "/prototype-ok")
+        self.s.until(lambda: self.log("resume 98"))
+        self.deliver(98)
+        self.green(proto)
+        self.wait(98, "等 Ifan")
+        self.both(99, scores=TWO, affected=[{"issue": 98, "sections": ["參考"], "reason": "x"}])
+        pr = self.deliver(99)
+        ticket, keys = self.ticket(99)
+        self.review(proto, "APPROVED")
+        self.merge(proto)
+        self.settle(4)
+        self.decide(99, ticket)
+        self.approve(pr, 99)
+        self.settle(20)
+        self.assertEqual(self.started(101), 0)
+        self.decide(99, ticket, release=keys)
+        self.running(101)
+
+    def test_t11_redo_works_for_every_question_that_offers_it(self):
+        self.issue(99)
+        self.issue(100)
+        self.batch(99, 100)
+        self.both(99, scores=TWO, affected=[{"issue": 100, "sections": ["參考"], "reason": "x"}])
+        self.go()
+        pr = self.deliver(99)
+        ticket, keys = self.ticket(99)
+        self.wait(99, "等 CI")
+        self.decide(99, ticket, result="redo")
+        self.settle(6)
+        self.close(99, pr=pr)
+        self.s.until(lambda: self.started(99) == 2)
+        self.settle(20)
+        self.assertEqual(self.started(99), 2)
+        self.decide(99, ticket, release=keys)
+        self.s.until(lambda: not spec.holds(self.body(100)))
+        self.assertEqual(self.started(99), 2)
+
+    def test_t12_a_kept_checkout_that_waits_for_new_work_is_reported(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        self.set(dirty=True)
+        self.question(99)
+        ticket, _ = self.ticket(99)
+        self.issue(100)
+        self.batch(99, 100)
+        self.edit(99, lambda b: b.replace("## 相依\n", "## 相依\n\nDepends-on: #100 merged"), OWNER)
+        self.decide(99, ticket)
+        self.s.until(lambda: self.mails("工作目錄"))
+        self.assertEqual(self.started(100), 0)
+        self.set(dirty=False)
+        self.running(100)
+
+    def test_t14_a_call_that_always_fails_is_reported(self):
+        self.issue(100)
+        self.batch(100)
+        self.set(down=["ssh-start"])
+        self.go()
+        self.s.until(lambda: self.mails("連續失敗") or self.mails("無法開始"), 60)
+
+
 del Acceptance, Steps
 
 if __name__ == "__main__":

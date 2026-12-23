@@ -80,6 +80,11 @@
 
 修正的測試在 `test_flow_audit.py` 的 `Second`，與 `test_flow_units.py` 的 `test_r04`、`test_a_review_must_belong_to_this_run`。前者在修正前的程式上全部失敗。
 
+第三次審查列出 14 項嚴重。以操作前提判斷（批次執行中 Ifan 只審查、合併、回答提問，見 `docs/flow.zh-TW.md` 的「日常操作」）：
+
+- **已修（5 項）**：S02、S06、S11、S12、S14。測試為 `test_flow_audit.py` 的 `Third`，修正前全部失敗。S14 修的是「每次呼叫都失敗卻不通知」，無法快轉的分支由 Ifan 收到通知後處理。
+- **不修（9 項）**：S01、S03、S04、S05、S07、S08、S09、S10、S13。都需要在執行中途改單、改 PR 說明、更新分支、誤關或誤開。
+
 已由 Paseo 0.21.6 的原始碼確認：`create_agent` 開出的 session 帶有 `paseo.parent-agent-id`，`ls --json` 列出 `provider/model` 與建立時間。互審因此能檢查上層、廠牌與先後，但查不到它讀過哪些 commit，這部分仍靠 coordinator 規則。
 
 尚未驗證，須在主機或演練時確認：

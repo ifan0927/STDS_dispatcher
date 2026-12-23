@@ -248,7 +248,7 @@ class Engine:
         waits += self.held(n) + row["waits"]
         if not resume:
             waits += [f"已有開啟的 PR #{x}" for x in row["open_prs"]]
-        if resume.get("kind") == "approved":
+        if item["passed"] and resume.get("kind") != "missing":
             waits += row["resume_waits"]
             if item["gate"] == "prototype" and not row["resume_after"]:
                 waits.append("缺少後端單（Resume-after）")
@@ -372,6 +372,10 @@ class Engine:
                 continue  # answered for a text that is no longer the approved one
             if source and source["phase"] == "analysing" and source["event"]["key"][:10] == ticket:
                 continue  # answered before the question was settled; the answer stays on GitHub
+            again = bool(t and source) and ds[-1]["result"] == "redo" and not t["block"]
+            again = again and source["phase"] not in TERMINAL and not t.get("redone")
+            if again and source["phase"] in ("running", "analysing"):
+                continue  # let the current turn end first
             freed = {k for d in ds for k in d["release"]}
             note = [[d["id"] for d in ds], sorted(freed)]
             if t and source and t.get("noted") != note:
@@ -391,6 +395,9 @@ class Engine:
             if not t:
                 continue
             if t["block"] and source and source["ticket"] == ticket:
+                await self.decide(source, ds[-1])
+            elif again:
+                t["redone"] = True
                 await self.decide(source, ds[-1])
             t.update(block=False, unknown=False)
             if not t["keys"]:
@@ -420,7 +427,9 @@ class Engine:
         """Apply the owner's answer to the issue that asked. Nothing here may fail halfway."""
         why, back = item["why"], item["back"]
         if d["result"] == "redo":
-            item.update(redo=True, why="redo", ticket=None, reason="準備用新分支重做")
+            item.update(
+                phase="owner", redo=True, why="redo", ticket=None, resume=None, reason="準備用新分支重做"
+            )
             return
         item.update(why=None, ticket=None, reason=None, back=None)
         if why == "impact":
@@ -1019,10 +1028,14 @@ class Engine:
         if run["phase"] in ("reported", "idle") and item["phase"] != "running":
             if safe:
                 self.p["owner"] = None
-            elif item["phase"] != "owner" and item["event"]["type"] not in ("ask", "fail"):
+            elif item["phase"] != "owner" and (
+                item["event"]["type"] not in ("ask", "fail") or item["resume"] and self.waits(item)
+            ):
+                waits = "、".join(self.waits(item)) if item["resume"] else ""
                 self.notice(
                     f"unsafe-{item['run']}-{item['turn']}", n, f"#{n} 的工作目錄無法交還",
-                    ["有未提交或未推送的內容。系統保留現場，清理後會自動繼續。"],
+                    ["有未提交或未推送的內容。系統保留現場，清理後會自動繼續。",
+                     *([f"#{n} 正在等：{waits}。工作目錄交還前，其他單也無法開始。"] if waits else [])],
                 )  # fmt: skip
                 self.need(item, "unsafe")
         elif (
@@ -1069,7 +1082,7 @@ class Engine:
             )  # fmt: skip
             item["call"] = None
         elif clock > call["until"]:
-            self.withdraw(item, "呼叫沒有送達")
+            self.withdraw(item, "呼叫沒有送達：" + call.get("error", "沒有回應"))
 
     def withdraw(self, item, reason):
         call = item["call"]
@@ -1080,6 +1093,12 @@ class Engine:
         item.update(phase="queued", call=None, reason=reason)
         if not call["held"]:
             self.p["owner"] = None
+        row = self.p["faults"].setdefault(f"launch #{item['n']}", {"since": self.now, "count": 0})
+        row.update(count=row["count"] + 1, error=reason[:300])
+        if row["count"] == FAULTS:
+            self.notice(
+                f"refused-{item['n']}-{row['since']}", item["n"], f"#{item['n']} 無法開始", [reason[:300]]
+            )
 
     def free(self, but=None):
         agent = self.f["agent"]
@@ -1147,6 +1166,14 @@ class Engine:
         await self.send(item)
 
     async def send(self, item):
+        try:
+            await self.deliver(item)
+        except StepFailed as exc:
+            if item["call"]:
+                item["call"]["error"] = str(exc)[:200]
+            raise
+
+    async def deliver(self, item):
         call = item["call"]
         if call["op"] == "start":
             got = await self.fx(
@@ -1174,15 +1201,6 @@ class Engine:
         if got.get("refused"):
             # Certain that nothing happened. The next attempt passes every check again.
             self.withdraw(item, "實作機尚未就緒：" + got["refused"])
-            row = self.p["faults"].setdefault(f"launch #{item['n']}", {"since": self.now, "count": 0})
-            row.update(count=row["count"] + 1, error=got["refused"][:300])
-            if row["count"] == FAULTS:
-                self.notice(
-                    f"refused-{item['n']}-{row['since']}",
-                    item["n"],
-                    f"#{item['n']} 無法開始",
-                    [item["reason"]],
-                )
             return
         self.p["faults"].pop(f"launch #{item['n']}", None)
         if got.get("unsure"):

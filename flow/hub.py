@@ -257,7 +257,9 @@ class Facts:
         i = self.items.get(n)
         if not i or i["phase"] == "cancelled":
             return False
-        return self.merged(n) if i["phase"] == "done" else i["passed"] == "prototype"
+        if i["phase"] == "done" or self.row(n)["state"] != "open":
+            return self.merged(n)  # merged but not settled yet is no milestone
+        return i["passed"] == "prototype"
 
     def outline(self, row):
         return {

@@ -76,6 +76,8 @@ for v in claude codex; do sudo -u stds-ctl python3 -c 'import socket,sys; s=sock
 
 ## 日常操作
 
+批次執行中，只做審查、合併、回答提問。改工作單、改 PR 說明、關閉或重開，只在系統提問時（先改單，再回覆決議），或先執行 `sudo flowctl pause` 之後才做。流程以此為前提，不保證正確處理執行中途的臨時改單。
+
 | 指令 | 用途 |
 |---|---|
 | `sudo flowctl status` | 八種狀態、目前原因、停派原因 |
@@ -169,4 +171,4 @@ pip install -r requirements-flow.txt
 RESTATE_SERVER=/path/to/restate-server python3 -B -m unittest -q
 ```
 
-`test_flow_audit.py` 對應兩次審查的發現（`s`、`r` 為第一次，`a`、`b` 為第二次），在同一個程序內執行。`test_flow_restate.py` 啟動真的 Restate 1.8.2，GitHub、Paseo、模型與信件為模擬。沒有 `restate-server` 時會略過，因此確認結果時要看是否有 skipped。
+`test_flow_audit.py` 對應三次審查的發現（`s`、`r` 為第一次，`a`、`b` 為第二次，`t` 為第三次），在同一個程序內執行。`test_flow_restate.py` 啟動真的 Restate 1.8.2，GitHub、Paseo、模型與信件為模擬。沒有 `restate-server` 時會略過，因此確認結果時要看是否有 skipped。
