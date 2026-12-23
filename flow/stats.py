@@ -71,6 +71,7 @@ USE = {
     "paused": "暫停派工",
     "offline": "連不到實作機",
 }
+ANSWER = "先回答提問，再審查"  # the reason of a finished pull request whose issue has an open question
 GAP = 300  # a longer pause between two looks is downtime, not waiting
 
 
@@ -84,7 +85,11 @@ def use(p, items, agent, now):
     """Add the time since the last look to what the checkout was doing then."""
     if p["use_now"] and 0 < now - p["last_tick"] <= GAP:
         p["use"][p["use_now"]] = p["use"].get(p["use_now"], 0) + now - p["last_tick"]
-    phases = [i["phase"] for i in items.values() if i["phase"] not in ("done", "cancelled")]
+    phases = [
+        "owner" if i.get("reason") == ANSWER else i["phase"]
+        for i in items.values()
+        if i["phase"] not in ("done", "cancelled")
+    ]
     if p["owner"] is not None or p["preview"]:
         p["use_now"] = "work"
     elif p["paused"]:
