@@ -111,7 +111,8 @@ def main(argv):
         return stats.show({**rules.project(), **call("dump")["project"]})
     if args.op == "register":
         uri = c["restate"].get("service", "http://127.0.0.1:9080")
-        row = http_json(admin, "POST", "/deployments", {"uri": uri, "force": False})
+        # The address stays the same across upgrades. Without force Restate keeps the old list of handlers.
+        row = http_json(admin, "POST", "/deployments", {"uri": uri, "force": True})
         return json.dumps({"deployment": row["id"]})
     if args.op == "alert":
         return alert(call, args.subject, sys.stdin.read()[:4000])
