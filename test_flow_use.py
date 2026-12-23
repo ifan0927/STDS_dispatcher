@@ -177,6 +177,27 @@ class Use(Steps):
                 self.finish()
                 self.setUp()
 
+    def test_an_open_question_stays_visible_after_the_merge(self):
+        self.issue(99)
+        self.issue(100)
+        self.batch(99)
+        self.ask_about(99, 100)
+        self.go()
+        pr = self.deliver(99)
+        ticket, keys = self.ticket(99)
+        self.assertTrue(keys)
+        self.green(pr)
+        self.review(pr, "APPROVED")
+        self.merge(pr)
+        self.wait(99, "已結案")
+        self.settle()
+        (text,) = self.board()
+        self.assertIn("- 等 Ifan：#99", text)
+        self.assertIn("提問或扣住還沒處理", text)
+        self.assertIn(f"`{ticket}`", text)
+        self.decide(99, ticket, release=keys)
+        self.s.until(lambda: self.w.read()["issues"]["900"]["state"] == "closed")
+
     # The walkthrough
 
     def walk(self, *others):

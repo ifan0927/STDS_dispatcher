@@ -219,7 +219,7 @@ STATUS = "<!-- stds:status v=2 -->"
 
 def status(waiting, rows, faults):
     """Generated from the flow. Nobody edits it and nothing reads it back."""
-    mine = [f"#{r['issue']}" for r in rows if r["state"] in ("等 Ifan", "等先審")]
+    mine = [f"#{r['issue']}" for r in rows if r["ticket"] or r["state"] in ("等 Ifan", "等先審")]
     lines = [
         STATUS,
         "**目前狀態**（系統自動更新，只供查看）",

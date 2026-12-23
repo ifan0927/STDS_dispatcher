@@ -190,12 +190,16 @@ class Engine:
         """What a status query shows. GitHub titles and links are looked up by number, not copied."""
         rows, live = [], {b["number"] for b in self.f["batches"]}
         live |= {b["number"] for b in self.f["batch_errors"]}
+        # A question can outlive its issue: it keeps its holds and the batch open after the merge.
+        asked = {t["issue"]: key for key, t in self.p["tickets"].items()}
         for n, item in sorted(self.items.items(), key=lambda x: (x[1]["batch"], x[1]["order"])):
             state, reason = display(item, self.waits(item) if item["phase"] == "queued" else [])
             if item["phase"] not in TERMINAL and self.version_ticket(n):
                 state, reason = "等 Ifan", "內容被其他人修改，等你確認"
+            elif item["phase"] in TERMINAL and n in asked:
+                reason += "，提問或扣住還沒處理"
             rows.append(
-                {"issue": n, "state": state, "reason": reason, "pr": item["pr"], "ticket": item["ticket"],
+                {"issue": n, "state": state, "reason": reason, "pr": item["pr"], "ticket": item["ticket"] or asked.get(n),
                  "batch": item["batch"], "open": item["batch"] in live or item["phase"] not in TERMINAL}
             )  # fmt: skip
         return {"waiting": self.free(), "issues": rows}
