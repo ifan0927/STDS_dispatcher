@@ -142,7 +142,12 @@ class Impact(unittest.TestCase):
         found = {"ref": "x", "targets": [100], "sections": ["驗收條件"], "kind": "decision"}
         self.assertEqual(rules_for(), [])
         self.assertEqual(rules_for(findings=[found]), ["發現要改 #100 的驗收條件"])
-        self.assertTrue(rules_for(findings=[{**found, "sections": [], "targets": [98]}]))
+        # #98 is under way and says itself that it waits for #99.
+        ready = {**found, "sections": [], "targets": [98], "kind": "change"}
+        self.assertEqual(rules_for(findings=[ready]), [])
+        self.assertTrue(rules_for(findings=[{**ready, "kind": "decision"}]))
+        self.assertTrue(rules_for(findings=[{**ready, "sections": ["驗收條件"]}]))
+        self.assertTrue(rules_for(n=97, findings=[ready]))
 
     def test_r04_data_operations_are_found_and_must_be_judged(self):
         def operations(up):

@@ -4,7 +4,7 @@ import unittest
 
 from flow import hub, mail
 from flow.ctl import show
-from flowcase import HARD
+from flowcase import HARD, TWO
 from test_flow_audit import FINDING, Steps
 
 
@@ -202,6 +202,40 @@ class Use(Steps):
                 self.assertEqual(bool(self.comments(99)), held)
                 self.finish()
                 self.setUp()
+
+    def test_a_finding_about_an_issue_that_waits_anyway_is_no_alarm(self):
+        for sections, held in ((["目標"], False), (["驗收條件"], True)):
+            with self.subTest(sections=sections):
+                pr = self.walk()
+                self.s.until(lambda: self.turns("需要原型走查"))
+                self.review(pr, "COMMENTED", "/prototype-ok")
+                self.deliver(
+                    97, findings=[{**FINDING, "targets": [98], "sections": sections, "kind": "change"}]
+                )
+                self.wait(97, "等 CI")
+                self.settle()
+                self.assertEqual(bool(self.comments(97)), held)
+                self.finish()
+                self.setUp()
+
+    def test_the_decision_mail_says_what_and_why(self):
+        self.issue(99)
+        self.issue(100)
+        self.batch(99, 100)
+        self.both(
+            99,
+            scores=TWO,
+            affected=[{"issue": 100, "sections": ["參考"], "reason": "x"}],
+            summary="規則不同",
+        )
+        self.go()
+        self.deliver(99)
+        self.s.until(lambda: self.mails("需要你決定"))
+        (m,) = self.mails("需要你決定")
+        self.assertIn("#99 需要你決定：規則不同", m["subject"])
+        self.assertIn("規則明確性 2 分（Claude）", m["text"])
+        self.assertIn("已扣住：#100", m["text"])
+        self.assertIn("#99 本身不受影響", m["text"])
 
     # The board
 

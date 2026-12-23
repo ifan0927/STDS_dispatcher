@@ -87,7 +87,9 @@
 
 2026-12-23 在 `STDS_sandbox` 以真的 GitHub、Paseo、兩家模型與 SMTP 演練兩批共 6 張單，全部由 Ifan 核准並合併。走過測試先審、提問、扣住與解除、原型走查、`Resume-after`、退回修改與解決衝突。CI 失敗修復、重做、額度用完與當機恢復仍只有模擬測試，舊系統查詢未在主機上跑過。
 
-演練後的調整（通知信、自動掛 reviewer、自動預覽、衝突處理、現況留言、無效回覆提醒、叫醒 Claude）由 `test_flow_use.py` 驗證，尚未在主機上跑過。
+演練後的調整（通知信、自動掛 reviewer、自動預覽、衝突處理、現況留言、無效回覆提醒、叫醒 Claude）由 `test_flow_use.py` 驗證，並在演練三的主機上確認。叫醒 Claude 與結案後的調整未在主機上跑過。
+
+已知限制：分析進行中，被影響的單剛好合併時，提問仍以合併前的狀態寫成。演練三發生過一次，回覆 `continue` 即可，不會做錯事。經評估不修，之後若常發生再處理。
 
 已由 Paseo 0.21.6 的原始碼確認：`create_agent` 開出的 session 帶有 `paseo.parent-agent-id`，`ls --json` 列出 `provider/model` 與建立時間。互審因此能檢查上層、廠牌與先後，但查不到它讀過哪些 commit，這部分仍靠 coordinator 規則。
 

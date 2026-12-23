@@ -8,6 +8,7 @@ import json
 import re
 import tomllib
 
+import deps
 from flow import spec
 
 AXES = {
@@ -90,6 +91,14 @@ def sensitive_files(files, c):
     return sorted({f["path"] for f in files for p in c["sensitive_paths"] if f["path"].startswith(p)})
 
 
+def awaited(row, n):
+    """The issue says itself that it waits for #n. Finishing #n is then expected, not an impact."""
+    try:
+        return any(n in found for found in deps.parse(row.get("body") or "").values())
+    except ValueError:
+        return False
+
+
 def program_rules(event, members):
     """Hard rules the program can establish without a model."""
     hard = []
@@ -103,7 +112,7 @@ def program_rules(event, members):
                 hard.append(f"發現要改 #{n} 的驗收條件")
             if not row or row["closed"]:
                 hard.append(f"發現指向 #{n}，該單不存在或已關閉")
-            elif row["started"]:
+            elif row["started"] and (f["kind"] == "decision" or not awaited(row, event["n"])):
                 hard.append(f"發現影響已開工的 #{n}")
     if event["type"] == "cancel":
         hard += [f"#{event['n']} 取消後 #{n} 失去相依" for n in event.get("dependents", [])]
@@ -338,6 +347,16 @@ def combine(sheets, data, hard, c):
         or 3 in result["axes"]
     )
     return result
+
+
+def because(result):
+    """Why points were given, for the mail. Each line names the axis, the points and who gave them."""
+    return [
+        f"{AXES[axis]} {score} 分（{vendor.capitalize()}）：{evidence}"
+        for vendor, sheet in result["sheets"].items()
+        for axis, (score, evidence) in sheet["scores"].items()
+        if score
+    ]
 
 
 # The text left on the batch issue

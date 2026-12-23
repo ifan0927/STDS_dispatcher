@@ -680,8 +680,14 @@ class Engine:
                 {"issue": n, "keys": keys, "placed": placed, "block": block,
                  "unknown": r["status"] != "scored" or bool(lost), "version": None},
             )  # fmt: skip
-            brief = ev["ask"]["question"][:40] if ev["type"] == "ask" else title
-            self.decision(ticket, n, brief, title, lines, url, legacy=True)
+            brief = ev["ask"]["question"] if ev["type"] == "ask" else summary or title
+            more = impact.because(r)
+            if keys:
+                more.append("已扣住：" + "、".join(f"#{target(k)}" for k in keys) + "，解除後才會繼續。")
+            if not block:
+                more.append(f"#{n} 本身不受影響，照常審查與合併。")
+            short = brief if len(brief) <= 50 else brief[:50] + "…"
+            self.decision(ticket, n, short, title, [*lines, *more], url, legacy=True)
             held = "，扣住 " + "、".join(keys) if keys else ""
             done = f"等 Ifan 決定（ticket `{ticket}`）{held}"
         elif answer:
