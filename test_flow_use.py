@@ -149,9 +149,22 @@ class Use(Steps):
         self.assertLess(log.index("preview stopped"), log.index("start 97"))
         self.assertEqual(len(self.log("preview 98")), 1)
 
-    def test_other_work_goes_before_the_preview(self):
+    def test_a_prototype_others_wait_for_goes_before_new_work(self):
         self.issue(99)
-        self.walk(99)
+        pr = self.walk(99)
+        self.s.until(lambda: self.turns("需要原型走查"))
+        self.settle()
+        self.assertEqual(self.started(99), 0)
+        self.review(pr, "COMMENTED", "/prototype-ok")
+        self.running(97)
+
+    def test_new_work_goes_before_a_prototype_nobody_waits_for(self):
+        self.issue(98, "Resume-after: #97 merged", title="原型走查：頁面")
+        self.issue(97, "Depends-on: #99 merged")
+        self.issue(99)
+        self.batch(98, 97, 99)
+        self.go()
+        self.checkpoint(98, "prototype")
         self.running(99)
         self.settle()
         self.assertFalse(self.log("preview 98"))
@@ -160,11 +173,28 @@ class Use(Steps):
         self.deliver(99)
         self.s.until(lambda: self.turns("需要原型走查"))
 
-    def test_an_unanswered_preview_gives_way_and_comes_back(self):
-        self.walk()
-        self.s.until(lambda: self.turns("需要原型走查"))
+    def test_started_work_goes_before_the_preview(self):
         self.issue(99)
-        self.batch(98, 97, 99)
+        self.issue(98, "Resume-after: #97 merged", title="原型走查：頁面")
+        self.issue(97, "Depends-on: #98 prototype-ok")
+        self.batch(99, 98, 97)
+        self.go()
+        first = self.deliver(99)
+        self.running(98)
+        self.review(first, "CHANGES_REQUESTED", "改")
+        self.settle()
+        self.checkpoint(98, "prototype")
+        self.s.until(lambda: self.log("resume 99"))
+        self.settle()
+        self.assertFalse(self.log("preview 98"))
+        self.deliver(99)
+        self.s.until(lambda: self.turns("需要原型走查"))
+
+    def test_an_unanswered_preview_gives_way_to_one_issue_and_comes_back(self):
+        self.issue(99)
+        self.issue(100)
+        self.walk(99, 100)
+        self.s.until(lambda: self.turns("需要原型走查"))
         self.settle(10)
         self.assertEqual(self.started(99), 0)
         self.skip(1800)
@@ -172,6 +202,7 @@ class Use(Steps):
         self.deliver(99)
         self.s.until(lambda: len(self.log("preview 98")) == 2)
         self.settle()
+        self.assertEqual(self.started(100), 0)
         self.assertEqual(len(self.turns("需要原型走查")), 1)
 
     def test_a_preview_that_does_not_start_still_tells_the_owner(self):
@@ -181,6 +212,15 @@ class Use(Steps):
         self.assertNotIn("preview.test", self.turns()[0]["text"])
         self.settle(20)
         self.assertEqual(len(self.log("preview 98")), 1)
+
+    def test_a_preview_that_cannot_open_does_not_hold_up_new_work(self):
+        self.set(preview="busy")
+        self.issue(99)
+        self.walk(99)
+        self.running(99)
+        self.assertFalse(self.log("preview 98"))
+        self.assertEqual(len(self.turns("需要原型走查")), 1)
+        self.assertNotIn("preview.test", self.turns()[0]["text"])
 
     def test_a_stopped_preview_stays_closed(self):
         self.walk()

@@ -335,7 +335,8 @@ class SimPreview:
         self.world = world
 
     def preflight(self, run):
-        pass
+        if self.world.read().get("preview") == "busy":
+            raise RuntimeError("Port 4200 is already occupied")
 
     def status(self, run):
         return self.world.read().get("preview", "ready")
