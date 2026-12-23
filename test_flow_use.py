@@ -126,6 +126,57 @@ class Use(Steps):
         self.assertNotIn("internal-detail", line)
         self.assertTrue(self.mails("internal-detail"))
 
+    def ask_about(self, n, other):
+        self.both(n, scores=TWO, affected=[{"issue": other, "sections": ["參考"], "reason": "x"}])
+
+    def test_the_final_review_waits_for_the_answer(self):
+        self.issue(99)
+        self.issue(100)
+        self.batch(99, 100)
+        self.ask_about(99, 100)
+        self.go()
+        pr = self.deliver(99)
+        ticket, keys = self.ticket(99)
+        self.green(pr)
+        self.s.until(lambda: self.status(99)["reason"] == "先回答提問，再審查")
+        self.settle()
+        self.assertEqual(self.status(99)["state"], "等 Ifan")
+        self.assertTrue(self.w.read()["prs"][str(pr)]["draft"])
+        self.assertFalse(self.turns())
+        self.assertFalse(self.asked_for(pr))
+        # An answer that keeps the hold on the other issue is still an answer.
+        self.decide(99, ticket)
+        self.s.until(lambda: self.turns("需要最終審查與合併"))
+        self.assertFalse(self.w.read()["prs"][str(pr)]["draft"])
+        self.settle()
+        self.assertEqual(len(self.turns()), 1)
+        self.assertEqual(len(self.asked_for(pr)), 1)
+
+    def test_a_checkpoint_waits_for_the_answer(self):
+        for gate, kind in (("tests", "需要測試先審"), ("prototype", "需要原型走查")):
+            with self.subTest(gate=gate):
+                if gate == "tests":
+                    self.issue(99, level=HARD)
+                else:
+                    self.issue(99, "Resume-after: #100 merged", title="原型走查：頁面")
+                self.issue(100, "Depends-on: #98 merged")
+                self.issue(98, state="open")
+                self.batch(99, 100)
+                self.ask_about(99, 100)
+                self.go()
+                self.checkpoint(99, gate)
+                ticket, keys = self.ticket(99)
+                self.settle(15)
+                self.assertEqual(self.status(99)["reason"], "先回答提問，再審查")
+                self.assertFalse(self.turns())
+                self.assertFalse(self.log("preview 99"))
+                self.decide(99, ticket, release=keys)
+                self.s.until(lambda: self.turns(kind))
+                self.settle()
+                self.assertEqual(len(self.turns()), 1)
+                self.finish()
+                self.setUp()
+
     # The walkthrough
 
     def walk(self, *others):
@@ -218,7 +269,9 @@ class Use(Steps):
         self.issue(99)
         self.walk(99)
         self.running(99)
+        self.s.until(lambda: self.turns("需要原型走查"))
         self.assertFalse(self.log("preview 98"))
+        self.settle()
         self.assertEqual(len(self.turns("需要原型走查")), 1)
         self.assertNotIn("preview.test", self.turns()[0]["text"])
 

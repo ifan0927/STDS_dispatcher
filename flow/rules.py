@@ -99,6 +99,8 @@ def display(item, waits):
         return "等 Ifan", item["reason"] or "PR 審查與合併"
     if phase == "owner":
         return "等 Ifan", item["reason"] or "需要決定"
+    if phase in ("gate", "ci") and item["reason"] == stats.ANSWER:
+        return "等 Ifan", stats.ANSWER
     if phase == "gate":
         if item["gate"] == "prototype" and not item["shown"]:
             return "等先審", "原型走查，空出來就開預覽"
@@ -248,6 +250,20 @@ class Engine:
             f"turn-{n}-{key}", n, f"#{n} {mail.TURNS[kind]}：{title}",
             [f"PR：{mail.LINK}/pull/{item['pr']}"], steps=mail.turn(kind, item["pr"], preview),
         )  # fmt: skip
+
+    def asked(self, item):
+        """Whether a question of this issue still waits for its answer. One issue asks for one thing at a
+        time, and the answer may change the pull request, so its review comes afterwards."""
+        return any(t["issue"] == item["n"] and not t.get("noted") for t in self.p["tickets"].values())
+
+    def invite(self, item, p):
+        """Tell the owner about a waiting checkpoint. A prototype is announced with its preview, if it has one."""
+        waits = self.asked(item)
+        item["reason"] = stats.ANSWER if waits and not item["shown"] else None
+        if waits or item["shown"] or item["gate"] == "prototype" and item["no_preview"] != p["sha"]:
+            return
+        item["shown"] = True
+        self.turn(item, item["gate"], item["event"]["key"])
 
     def need(self, item, key):
         """Assign the issue for as long as this condition is seen, whatever happens to the mail."""
@@ -687,7 +703,7 @@ class Engine:
             if keys:
                 more.append("已扣住：" + "、".join(f"#{target(k)}" for k in keys) + "，解除後才會繼續。")
             if not block:
-                more.append(f"#{n} 本身不受影響，照常審查與合併。")
+                more.append(f"#{n} 本身不受影響。輪到你審查時會另外寄信，不用先看 PR。")
             short = brief if len(brief) <= 50 else brief[:50] + "…"
             self.decision(ticket, n, short, title, [*lines, *more], url, legacy=True)
             held = "，扣住 " + "、".join(keys) if keys else ""
@@ -780,8 +796,6 @@ class Engine:
                 no_preview=None,
                 balked=0,
             )
-            if ev["gate"] == "tests":
-                self.turn(item, "tests", ev["key"])
         elif kind == "gate-ok":
             item["passed"] = item["gate"]
             self.hit("gate-" + item["gate"])
@@ -920,6 +934,8 @@ class Engine:
                 await self.begin(
                     item, "gate-ok", head=p["sha"], pr=p["number"], review=review, gate=item["gate"]
                 )
+            else:
+                self.invite(item, p)
         elif phase == "queued" and (item["resume"] or {}).get("kind") == "approved":
             wanted = item["resume"]
             same = (review, p["sha"], p["body"]) == tuple(wanted[k] for k in ("review", "head", "body"))
@@ -1002,6 +1018,9 @@ class Engine:
             return
         if check["status"] == "green":
             item["missing_since"] = None
+            if item["phase"] != "review" and self.asked(item):
+                item["reason"] = stats.ANSWER  # still a draft, so it cannot be merged before the answer
+                return
             if p["draft"]:
                 await self.fx("ready", pr=p["number"], sha=p["sha"])
             if item["phase"] != "review":
@@ -1260,6 +1279,8 @@ class Engine:
             p = self.pr(item) or {}
             if item["phase"] != "gate" or item["gate"] != "prototype" or p.get("error"):
                 continue
+            if self.asked(item):
+                continue
             if p.get("sha") and item["no_preview"] != p["sha"]:
                 found.append((item, p))
         return found
@@ -1288,14 +1309,7 @@ class Engine:
             return
         item["balked"] += 1
         if item["balked"] >= FAULTS:
-            self.blind(item, p)
-
-    def blind(self, item, p):
-        """No preview for this version. The walkthrough is still the owner's turn."""
-        item["no_preview"] = p.get("sha")
-        if not item["shown"]:
-            item["shown"] = True
-            self.turn(item, "prototype", item["event"]["key"])
+            item["no_preview"] = p["sha"]  # the walkthrough is still the owner's turn, see invite
 
     async def launch(self, item):
         """Reserve the checkout, then call. The same call is repeated until its result is known."""
@@ -1391,7 +1405,12 @@ class Engine:
             item, age = self.items.get(pv["n"]), self.now - pv["since"]
             gone = not there or there.get("status") in ("failed", "stopped")
             open_ = bool(item) and item["phase"] == "gate"
-            if open_ and not gone and there.get("status") == "ready" and not item["shown"]:
+            if (
+                open_
+                and not gone
+                and there.get("status") == "ready"
+                and not (item["shown"] or self.asked(item))
+            ):
                 item["shown"] = True
                 self.turn(item, "prototype", item["event"]["key"], self.f.get("preview_url"))
             # Others wait at most half an hour for an answer. After one new issue the preview comes back.
@@ -1399,7 +1418,7 @@ class Engine:
             gives = not over and age >= PREVIEW_YIELD and bool(self.candidates())
             over = over or gives
             if open_ and (request == "stop" or (gone and age < PREVIEW_YIELD)):
-                self.blind(item, self.pr(item) or {})
+                item["no_preview"] = (self.pr(item) or {}).get("sha")
             if over:
                 await self.fx("preview_stop")
                 self.p["preview"] = None
@@ -1424,8 +1443,8 @@ class Engine:
     async def assignment(self, item):
         phase = item["phase"]
         want = phase if phase in ("gate", "review", "owner") else None
-        if want == "gate" and item["gate"] == "prototype" and not item["shown"]:
-            want = None  # nothing to look at yet
+        if want == "gate" and not item["shown"]:
+            want = None  # not announced yet
         turn = want in ("gate", "review") and item["pr"]
         if not want and any(t["issue"] == item["n"] for t in self.p["tickets"].values()):
             want = "ticket"
