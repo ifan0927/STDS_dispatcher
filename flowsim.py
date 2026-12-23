@@ -262,6 +262,8 @@ class SimGit:
 
     def remote(self, branch):
         w = self.world.read()
+        if branch in w.get("remote", {}):
+            return w["remote"][branch]
         return w["branches"].get(branch) if w["pushed"] or branch != w["head"] else "0" * 40
 
     def exists(self, branch):
@@ -276,6 +278,8 @@ class SimGit:
 
     def adopt(self, branch, sha):
         with self.world.open() as w:
+            if w.get("remote", {}).get(branch) == sha:
+                w["branches"][branch] = w["remote"].pop(branch)  # fast-forward
             assert w["branches"][branch] == sha and not w["dirty"]
             w["head"] = branch
         return sha
@@ -357,6 +361,9 @@ def host(folder):
 
     def call(op, data):
         down = world.read()["down"]
+        if op == "start" and "tries" in world.read():
+            with world.open() as w:
+                w["tries"] += 1
         if "ssh" in down or f"ssh-{op}" in down:
             raise RuntimeError("simulated outage: ssh")
         with agent() as a:

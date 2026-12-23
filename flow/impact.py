@@ -39,7 +39,7 @@ DEFAULTS = {
     ],
 }
 _DESTRUCTIVE = re.compile(
-    r"(?i)\b(?:drop\s+(?:table|column|schema|type|view)|truncate\b|delete\s+from|update\s+[\w.\"]+\s+set|"
+    r"(?i)\b(?:drop\s+(?:table|column|schema|type|view)|truncate\b|delete\s+from|update\s+[\w.\"]+(?:\s+(?:as\s+)?\w+)?\s+set|"
     r"insert\s+into\s+[\w.\"]+[^;]*\bselect\b)"
 )
 

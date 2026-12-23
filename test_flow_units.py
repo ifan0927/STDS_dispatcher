@@ -155,6 +155,7 @@ class Impact(unittest.TestCase):
             "+DELETE\n+  FROM b;",
             "+drop\n+table b;",
             "+UPDATE b\n+SET c = 1;",
+            "+UPDATE b AS x SET c = 1;",
         ):
             self.assertEqual(len(operations(up)), 1, up)
         data = material()
@@ -330,11 +331,12 @@ class Host(unittest.TestCase):
                 "rev": session("claude", "2", labels={"paseo.parent-agent-id": "imp"}),
                 "same": session("codex", "1"),
                 "busy": session("claude", "4", "running"),
+                "failed": session("claude", "4", "error"),
                 "other": session("claude", "5", labels={}),
             }
             a.paseo._agents = Mock(return_value=sessions)
             self.assertEqual(a._reviewed(r, "rev"), "claude rev")
-            for bad in ("imp", "same", "busy", "other", "none", r["agent"]):
+            for bad in ("imp", "same", "busy", "failed", "other", "none", r["agent"]):
                 with self.assertRaises(ValueError, msg=bad):
                     a._reviewed(r, bad)
 

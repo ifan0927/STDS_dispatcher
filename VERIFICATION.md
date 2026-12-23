@@ -66,6 +66,20 @@
 
 第一次審查的 35 項發現逐條對應 `test_flow_audit.py` 與 `test_flow_units.py` 中同編號的測試。S17、S19、R09、R10 屬部署與文件，備份腳本由 `test_flow_deploy.py` 驗證。
 
+第二次審查的 38 項以「Ifan、`ifan0927-bot`、App 三個帳號在日常使用下會不會發生」判斷：
+
+- **日常會發生，已修（8 項）**：A01、A03、A05（先審後的相依）、A07、A19、A25、B07、B12。
+- **需要巧合，但修正很小，已修（12 項）**：A04、A09、A16、A17、A18、A20、A21、A22、A23、A26、B02（審查失敗的 session）、B03（帶別名的 UPDATE）。
+- **不修（18 項）**：
+  - 只在流程資料遺失後重建時出現：A11、A12、A13、A14、A15、B09、B11。重建後維持暫停，由 Ifan 逐項核對才恢復。
+  - 需要第四個可編輯的帳號，或有人直接改壞流程寫的內容：A02、A06、B06、B10。
+  - 需要數秒內的交錯：A24、B04。
+  - 後果只是多一則留言、少一次指派，或已放棄的工作少一筆回報：A10、B01、B05。
+  - 新單改依賴一張已合併但仍被扣住的單的原型里程碑：A08。後端在原型通過時就已開工，不會重複採用。
+  - 引用的文件本來就在公開 repo：B08。
+
+修正的測試在 `test_flow_audit.py` 的 `Second`，與 `test_flow_units.py` 的 `test_r04`、`test_a_review_must_belong_to_this_run`。前者在修正前的程式上全部失敗。
+
 已由 Paseo 0.21.6 的原始碼確認：`create_agent` 開出的 session 帶有 `paseo.parent-agent-id`，`ls --json` 列出 `provider/model` 與建立時間。互審因此能檢查上層、廠牌與先後，但查不到它讀過哪些 commit，這部分仍靠 coordinator 規則。
 
 尚未驗證，須在主機或演練時確認：

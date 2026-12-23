@@ -208,7 +208,7 @@ class Agent:
 
         me = agents[reviewer]
         require(below(reviewer), "The reviewer session does not belong to this run")
-        require(me.get("status") in _STOPPED, "The review has not finished")
+        require(me.get("status") in _STOPPED - {"error"}, "The review has not finished successfully")
         others = [
             k
             for k in agents
@@ -229,7 +229,7 @@ class Agent:
         try:
             snap = self.git.snapshot()
             place = {k: snap[k] for k in ("branch", "head", "clean", "operation")}
-            place["pushed"] = bool(snap["branch"]) and self.git.remote(snap["branch"]) == snap["head"]
+            place["pushed"] = self._pushed(snap)
         except RuntimeError as exc:
             snap, place = None, {"error": str(exc)}
         quiet = self.paseo.quiet()
@@ -247,6 +247,18 @@ class Agent:
             r = self.s["runs"][self.s["preview"]["run"]]
             pv = {**self.s["preview"], "status": self.preview.status(r)}
         return {"now": self.now, "quiet": quiet, "checkout": place, "runs": runs, "preview": pv}
+
+    def _pushed(self, snap):
+        """This commit is on GitHub. A branch that later moved ahead there still contains it."""
+        if not snap["branch"]:
+            return False
+        r = next((r for r in self.s["runs"].values() if r["branch"] == snap["branch"]), None)
+        if self.git.remote(snap["branch"]) != snap["head"]:
+            return bool(r) and r.get("stored") == snap["head"]
+        if r and r.get("stored") != snap["head"]:
+            r["stored"] = snap["head"]
+            self.save()
+        return True
 
     def _baseline(self, r, snap, place, quiet):
         """Remember unfinished work once. Later looks compare with it and never replace it."""
@@ -314,7 +326,7 @@ class Agent:
         snap = self.git.snapshot()
         if not (snap["branch"] and snap["clean"] and not snap["operation"]):
             return {"refused": "checkout is not clean"}
-        if self.git.remote(snap["branch"]) != snap["head"]:
+        if not self._pushed(snap):
             return {"refused": "checkout has commits that are not on GitHub"}
         r = dict(
             id=run, issue=issue, branch=f"issue/{issue}-{run[:8]}", base=None, sha=None, agent=None,
@@ -339,8 +351,9 @@ class Agent:
         self.save()
         return {k: r[k] for k in ("branch", "base", "agent", "turn")}
 
-    def resume(self, run, turn, kind, until, head=None, **values):
+    def resume(self, run, turn, kind, until, head=None, required=None, **values):
         r = self.run(run)
+        require(required in (None, "tests", "prototype"), "Invalid stage")
         require(kind in RESUME and type(turn) is int, "Unknown resume reason")
         for k, v in values.items():
             require(k in _FIELD and re.fullmatch(_FIELD[k], str(v)), "Invalid field " + k)
@@ -385,6 +398,9 @@ class Agent:
             )
         if kind == "approved":
             r["passed"] = values["gate"]
+        elif required and required != r["required"] and not r["passed"]:
+            r["required"] = required
+            text += f"\nThe issue now needs the owner's {required} checkpoint before delivery."
         r.update(phase="sending", turn=turn, sent=self.now, report=None)
         self.save()
         self.paseo.send(r, text)
@@ -433,11 +449,12 @@ class Agent:
         """The planning host has closed this work. Branch and PR stay on GitHub."""
         r = self.s["runs"].get(run)
         if r:
+            require((self.s["preview"] or {}).get("run") != run, "Its preview is still running")
             if r["phase"] not in ("idle", "reported"):
                 snap = self.git.snapshot()
                 require(self.paseo.quiet(), "Agents are still writing")
                 require(
-                    snap["clean"] and self.git.remote(snap["branch"]) == snap["head"],
+                    snap["clean"] and self._pushed(snap),
                     "Refusing to forget unpushed or unfinished work",
                 )
             del self.s["runs"][run]

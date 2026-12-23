@@ -1,4 +1,4 @@
-"""One test per finding of the first review, S01 to S22 and R01 to R13, on the real handlers.
+"""Regression tests for the review findings, named after them, on the real handlers.
 
 They run in process with a clock that jumps. Recovery by Restate itself is in test_flow_restate.py.
 """
@@ -6,8 +6,8 @@ They run in process with a clock that jumps. Recovery by Restate itself is in te
 import unittest
 
 import flowsim
-from flow import spec
-from flowcase import TWO, Acceptance
+from flow import agent, hub, spec
+from flowcase import HARD, TWO, Acceptance
 from target import OWNER
 
 STRANGER = "someone"
@@ -19,7 +19,7 @@ FINDING = {
 }
 
 
-class Audit(Acceptance):
+class Steps(Acceptance):
     driver = flowsim.Local
 
     def set(self, **values):
@@ -45,6 +45,17 @@ class Audit(Acceptance):
     def counted(self, name):
         return self.s.request("dump")["project"]["stats"].get(name, [0])[0]
 
+    def lose(self):
+        self.s.state.clear()
+        self.s.queue.clear()
+
+    def rebuild(self):
+        order, report = self.recover()
+        self.s.request("control", order)
+        return report
+
+
+class Audit(Steps):
     # Dispatch, reports and versions
 
     def test_s01_an_undelivered_call_is_withdrawn_and_checked_again(self):
@@ -334,15 +345,6 @@ class Audit(Acceptance):
 
     # Recovery
 
-    def lose(self):
-        self.s.state.clear()
-        self.s.queue.clear()
-
-    def rebuild(self):
-        order, report = self.recover()
-        self.s.request("control", order)
-        return report
-
     def test_s15_rebuild_needs_the_same_proofs(self):
         for n in (96, 97, 98, 100, 101):
             self.issue(n)
@@ -549,7 +551,299 @@ class Audit(Acceptance):
         self.assertEqual(len(self.comments(900)), 1)
 
 
-del Acceptance
+class Second(Steps):
+    """The second review, limited to what Ifan, the bot and the App can really run into."""
+
+    def body_of(self, pr, text):
+        with self.w.open() as w:
+            w["prs"][str(pr)]["body"] = text
+
+    def pr_state(self, pr, state):
+        with self.w.open() as w:
+            w["prs"][str(pr)]["state"] = state
+
+    def test_a01_acceptance_changed_after_the_analysis_then_merged(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        pr = self.deliver(99)
+        self.green(pr)
+        self.wait(99, "等 Ifan")
+        before = len(self.w.read()["asked"])
+        self.edit(99, lambda b: b.replace("可用", "新的驗收"), OWNER)
+        self.review(pr, "APPROVED")
+        self.merge(pr)
+        self.wait(99, "已結案")
+        self.assertEqual([x[2] for x in self.w.read()["asked"][before:]], ["late", "late"])
+
+    def test_a03_update_branch_is_taken_over_after_a_look(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        pr = self.deliver(99)
+        self.wait(99, "等 CI")
+        self.s.until(lambda: self.status()["owner"] is None)
+        run = self.state(99)
+        with self.w.open() as w:
+            # The button moves the branch on GitHub. The checkout still has the older commit.
+            w["remote"] = {run["branch"]: "c" * 40}
+            w["prs"][str(pr)]["sha"] = "c" * 40
+        self.s.call("inspect", {})
+        self.s.until(lambda: self.log("resume 99 The PR changed"))
+        self.assertEqual(self.w.read()["branches"][run["branch"]], "c" * 40)
+
+    def test_a07_the_target_is_merged_while_the_analysis_runs(self):
+        self.issue(98)
+        self.issue(99)
+        self.issue(100, "Depends-on: #98 merged")
+        self.batch(98, 99, 100)
+        self.go()
+        first = self.deliver(98)
+        self.green(first)
+        self.wait(98, "等 Ifan")
+        r = self.running(99)
+        pr, reviewer = self.commit(r)
+        with self.s.agent() as a:
+            a.report(r["id"], "pr", pr=pr, findings=[{**FINDING, "targets": [98]}], reviewer=reviewer)
+        self.stop(99)
+        self.wait(99, "分析中")
+        self.review(first, "APPROVED")
+        self.merge(first)
+        ticket, keys = self.ticket(99)
+        self.settle(20)
+        self.assertEqual(self.started(100), 0)
+        self.decide(99, ticket, release=keys)
+        self.running(100)
+
+    def test_a18_description_changed_and_changed_back(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        r = self.running(99)
+        pr, reviewer = self.commit(r, body="A")
+        with self.s.agent() as a:
+            a.report(r["id"], "pr", pr=pr, findings=[], reviewer=reviewer)
+        self.stop(99)
+        self.wait(99, "分析中")
+        first = self.state(99)["event"]["key"]
+        self.body_of(pr, "B")
+        self.s.until(lambda: self.state(99)["event"]["key"] != first)
+        self.body_of(pr, "A")
+        self.wait(99, "等 CI")
+
+    def test_a19_pr_closed_by_mistake_and_reopened(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        pr = self.deliver(99)
+        self.wait(99, "等 CI")
+        self.pr_state(pr, "closed")
+        self.wait(99, "分析中")
+        self.pr_state(pr, "open")
+        self.wait(99, "等 CI")
+        self.green(pr)
+        self.wait(99, "等 Ifan")
+        self.pr_state(pr, "closed")
+        self.s.until(lambda: self.started(99) == 2)
+
+    def test_b07_continue_first_and_release_later(self):
+        self.issue(99)
+        self.issue(100)
+        self.batch(99, 100)
+        self.both(99, scores=TWO, affected=[{"issue": 100, "sections": ["參考"], "reason": "x"}])
+        self.go()
+        self.deliver(99)
+        ticket, keys = self.ticket(99)
+        self.decide(99, ticket)
+        self.settle(10)
+        self.decide(99, ticket, release=keys)
+        self.s.until(lambda: "解除 " + keys[0] in self.comments(900)[0])
+        self.assertEqual(self.comments(900)[0].count(f"決議 `{ticket}`"), 1)
+
+    def test_a05_an_approved_test_draft_waits_for_its_resume_after(self):
+        self.issue(98)
+        self.issue(99, "Resume-after: #98 merged", level=HARD)
+        self.batch(99, 98)
+        self.go()
+        pr = self.checkpoint(99, "tests")
+        self.review(pr, "COMMENTED", "/tests-ok")
+        self.settle(20)
+        self.assertEqual(self.log("resume 99"), [])
+
+    def test_a25_an_issue_that_became_hard_needs_the_test_draft(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.question(99)
+        ticket, _ = self.ticket(99)
+        self.edit(99, lambda b: b.replace("standard。", HARD), OWNER)
+        self.decide(99, ticket)
+        self.s.until(lambda: self.log("resume 99"))
+        with self.s.agent() as a:
+            self.assertEqual(a.run(self.state(99)["run"])["required"], "tests")
+
+    def test_a21_a_run_with_a_preview_is_not_forgotten(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        run = self.running(99)["id"]
+        with self.s.agent() as a:
+            a.s["preview"] = {"run": run, "since": 0}
+            with self.assertRaisesRegex(ValueError, "preview"):
+                a.forget(run)
+            a.s["preview"] = None
+
+    def test_b12_a_finished_issue_is_reopened_and_redone(self):
+        self.issue(99)
+        self.batch(99)
+        self.issue(127)
+        self.batch(99, 127)
+        self.go()
+        self.approve(self.deliver(99), 99)
+        with self.w.open() as w:
+            w["issues"]["99"].update(state="open", closed_by=None)
+        self.wait(99, "等 Ifan")
+        self.decide(99, self.ticket(99)[0], result="redo")
+        self.s.until(lambda: self.started(99) == 2)
+
+    # One coincidence away, and cheap to rule out
+
+    def test_a04_a_description_changed_after_the_approval_is_looked_at_again(self):
+        self.issue(98)
+        self.issue(99, "Resume-after: #98 merged", level=HARD)
+        self.batch(99, 98)
+        self.go()
+        pr = self.checkpoint(99, "tests")
+        self.wait(99, "等先審")
+        self.review(pr, "COMMENTED", "/tests-ok")
+        self.s.until(lambda: self.state(99)["phase"] == "queued")
+        before, old = len(self.w.read()["asked"]), self.state(99)["resume"]
+        self.body_of(pr, "改過")
+        self.s.until(lambda: len(self.w.read()["asked"]) > before and self.state(99)["phase"] == "queued")
+        self.assertNotEqual(self.state(99)["resume"]["body"], old["body"])
+
+    def test_a09_findings_of_a_replaced_version_are_settled_first(self):
+        self.issue(98)
+        self.issue(99)
+        self.batch(98, 99)
+        self.script(99, claude=[{}], codex=[{"quota": True}, {}])
+        self.go()
+        first = self.deliver(98)
+        self.wait(98, "等 CI")
+        r = self.running(99)
+        pr, reviewer = self.commit(r)
+        with self.s.agent() as a:
+            a.report(r["id"], "pr", pr=pr, findings=[{**FINDING, "targets": [98]}], reviewer=reviewer)
+        self.stop(99)
+        self.s.until(lambda: self.state(99)["quota_since"] and self.status()["owner"] is None)
+        self.red(first)
+        self.commit(r, n=pr)
+        self.stop(99)
+        self.s.until(lambda: self.log("resume 99"))
+        self.settle(10)
+        self.assertEqual(self.log("resume 98"), [])
+
+    def test_a17_an_errored_session_waits_for_an_unknown_impact(self):
+        self.issue(98)
+        self.issue(99)
+        self.batch(98, 99)
+        self.go()
+        first = self.deliver(98)
+        self.wait(98, "等 CI")
+        r = self.running(99)
+        self.commit(r)
+        with self.w.open() as w:
+            w["prs"][str(first)]["sha"] = "e" * 40
+        self.merge(first)
+        self.wait(98, "等 Ifan")
+        self.stop(99)
+        self.settle(40)
+        self.assertEqual(self.log("resume 99"), [])
+        self.decide(98, self.ticket(98)[0])
+        self.s.until(lambda: self.log("resume 99"))
+
+    def test_a20_an_unsure_delivery_is_asked_about_until_it_is_visible(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.question(99)
+        ticket, _ = self.ticket(99)
+        run = self.state(99)["run"]
+        real = agent.Agent.resume
+        self.addCleanup(setattr, agent.Agent, "resume", real)
+        agent.Agent.resume = lambda a, *_, **k: {"unsure": "message delivery unknown"}
+        hub.Hub.question, asked = self.failing(hub.Hub.question)
+        self.decide(99, ticket)
+        self.s.until(lambda: asked["n"] >= 3)
+        asked["down"] = False
+        self.wait(99, "等 Ifan")
+        self.assertEqual(self.state(99)["run"], run)
+
+    def failing(self, real):
+        """The question cannot be posted for a while."""
+        asked = {"n": 0, "down": True}
+        self.addCleanup(setattr, hub.Hub, "question", real)
+
+        def question(*args, **values):
+            asked["n"] += 1
+            if asked["down"]:
+                raise RuntimeError("simulated outage: question")
+            return real(*args, **values)
+
+        return question, asked
+
+    def test_a23_a_model_that_failed_twice_stays_missing(self):
+        self.issue(99)
+        self.batch(99)
+        self.script(99, claude=[{"bad": "x"}, {"bad": "x"}, {}], codex=[{"quota": True}, {}])
+        self.go()
+        self.deliver(99)
+        self.wait(99, "等 Ifan")
+        self.assertEqual([x[1] for x in self.w.read()["asked"]].count("claude"), 2)
+        self.assertIn("缺評：claude", self.comments(99)[0])
+
+    def test_a26_a_failed_draft_step_does_not_hide_a_new_version(self):
+        self.issue(99)
+        self.issue(100)
+        self.batch(99, 100)
+        self.go()
+        pr = self.deliver(99)
+        self.running(100)
+        self.deliver(100)
+        self.green(pr)
+        self.wait(99, "等 Ifan")
+        self.set(down=["ssh-draft"])
+        with self.w.open() as w:
+            w["prs"][str(pr)]["sha"] = "e" * 40
+        self.settle(6)
+        self.assertNotEqual(self.state(99)["phase"], "review")
+
+    def test_a16_a_failed_start_is_not_repeated_blindly(self):
+        self.issue(100)
+        self.batch(100)
+        self.set(down=["ssh-start"], tries=0)
+        self.go()
+        self.s.until(lambda: self.status(100)["state"] == "實作中")
+        self.assertEqual(self.w.read()["tries"], 1)
+
+    def test_a22_the_answer_arrives_before_the_result_is_settled(self):
+        self.issue(99)
+        self.issue(100)
+        self.batch(99, 100)
+        self.both(99, scores=TWO, affected=[{"issue": 100, "sections": ["參考"], "reason": "x"}],
+                  sensitive=[{"kind": "money", "evidence": "#99「驗收條件」"}])  # fmt: skip
+        self.go()
+        self.set(down=["ssh-ack"])
+        self.deliver(99)
+        ticket, keys = self.ticket(99)
+        self.decide(99, ticket)
+        self.settle(6)
+        self.set(down=[])
+        self.wait(99, "等 CI")
+        self.assertTrue(spec.holds(self.body(100)))
+
+
+del Acceptance, Steps
 
 if __name__ == "__main__":
     unittest.main()

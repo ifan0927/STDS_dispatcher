@@ -156,7 +156,7 @@ sudo flowctl register
 sudo flowctl rebuild      # 中斷可以重跑，不會重複提問
 ```
 
-重建採用與平常相同的合併證據和編輯紀錄。所有進行中的工作會變成問題等擁有者確認，未解除的扣住會保留，沒有任何工作會自動續做。確認後才執行 `flowctl unpause`。
+重建採用與平常相同的合併證據和編輯紀錄。所有進行中的工作會變成問題等擁有者確認，未解除的扣住會保留，沒有任何工作會自動續做。已合併或已移出批次的單，要另外核對它的扣住與最後一次回報。確認後才執行 `flowctl unpause`。
 
 ### 查看備份
 
@@ -169,4 +169,4 @@ pip install -r requirements-flow.txt
 RESTATE_SERVER=/path/to/restate-server python3 -B -m unittest -q
 ```
 
-`test_flow_audit.py` 逐條對應第一次審查的發現，在同一個程序內執行。`test_flow_restate.py` 啟動真的 Restate 1.8.2，GitHub、Paseo、模型與信件為模擬。沒有 `restate-server` 時會略過，因此確認結果時要看是否有 skipped。
+`test_flow_audit.py` 對應兩次審查的發現（`s`、`r` 為第一次，`a`、`b` 為第二次），在同一個程序內執行。`test_flow_restate.py` 啟動真的 Restate 1.8.2，GitHub、Paseo、模型與信件為模擬。沒有 `restate-server` 時會略過，因此確認結果時要看是否有 skipped。

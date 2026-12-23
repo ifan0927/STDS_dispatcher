@@ -34,6 +34,8 @@ PRIORITY = {
     "approved": 3,
 }
 
+REWORK = ("changes", "moved", "respec")
+
 
 class StepFailed(Exception):
     """An outside step gave up for now. State is unchanged, the next tick retries."""
@@ -69,7 +71,7 @@ def new_item(n, batch, order, digest):
         "why": None, "ticket": None, "asks": 0, "attempt": 0, "reason": None,
         "run": None, "turn": 0, "branch": None, "agent": None, "call": None, "reminded": False,
         "pr": None, "gate": None, "passed": None, "approval": None, "delivered": False, "analysed": None,
-        "event": None, "event_at": 0, "result": None, "tries": 0, "quota_since": None, "seen": [],
+        "event": None, "event_at": 0, "result": None, "tries": 0, "quota_since": None, "serial": 0,
         "resume": None, "used": [], "repairs": {}, "last_repair": None,
         "since": 0, "missing_since": None, "merged_since": None, "respec": False, "assigned": None,
         "trusted_at": 0, "settle": None, "redo": False, "need": None, "handled": [], "carry": [], "sheets": None,
@@ -246,10 +248,10 @@ class Engine:
         waits += self.held(n) + row["waits"]
         if not resume:
             waits += [f"已有開啟的 PR #{x}" for x in row["open_prs"]]
-        if resume.get("kind") == "approved" and item["gate"] == "prototype":
-            waits += row["resume_waits"] or (
-                [] if row["resume_after"] else ["缺少後端單（Resume-after）"]
-            )
+        if resume.get("kind") == "approved":
+            waits += row["resume_waits"]
+            if item["gate"] == "prototype" and not row["resume_after"]:
+                waits.append("缺少後端單（Resume-after）")
         if item["pr"] and not late and (not p or p.get("error") or p["state"] != "open"):
             waits.append("PR 狀態待確認")
         return waits
@@ -368,11 +370,14 @@ class Engine:
             row = self.row(ds[0]["issue"])
             if source and row and source["spec"] != row["digest"]:
                 continue  # answered for a text that is no longer the approved one
+            if source and source["phase"] == "analysing" and source["event"]["key"][:10] == ticket:
+                continue  # answered before the question was settled; the answer stays on GitHub
             freed = {k for d in ds for k in d["release"]}
-            if t and source and not t.get("noted"):
+            note = [[d["id"] for d in ds], sorted(freed)]
+            if t and source and t.get("noted") != note:
                 await self.fx("resolved", batch=source["batch"], n=source["n"], ticket=ticket,
-                              comments=[d["id"] for d in ds], keys=sorted(freed))  # fmt: skip
-                t["noted"] = True
+                              comments=note[0], keys=note[1])  # fmt: skip
+                t["noted"] = note
             for key in sorted(freed):
                 aim = self.row(target(key))
                 if aim and key in [h["key"] for h in aim["holds"] if h["ticket"] == ticket]:
@@ -382,7 +387,6 @@ class Engine:
                         self.hit("unhold")
                 if t and key in t["keys"]:
                     t["keys"].remove(key)
-                    t["noted"] = False
                     self.hit("unhold")
             if not t:
                 continue
@@ -450,7 +454,7 @@ class Engine:
         if p and p["state"] == "open":
             item["reason"] = f"請先關閉 PR #{p['number']}，才會用新分支重做"
             return
-        if p and p["state"] == "merged":
+        if p and p["state"] == "merged" and self.row(item["n"])["state"] == "closed":
             item.update(redo=False, phase="ci", why=None)
             return
         if item["run"]:
@@ -458,7 +462,7 @@ class Engine:
         if self.p["owner"] == item["n"]:
             self.p["owner"] = None
         fresh = new_item(item["n"], item["batch"], item["order"], item["spec"])
-        keep = ("attempt", "asks", "seen", "used", "assigned", "trusted_at", "handled")
+        keep = ("attempt", "asks", "serial", "used", "assigned", "trusted_at", "handled")
         fresh.update({k: item[k] for k in keep}, attempt=item["attempt"] + 1)
         item.clear()
         item.update(fresh)
@@ -516,9 +520,8 @@ class Engine:
         old = [f for f in item["carry"] if f not in (event.get("findings") or [])]
         if old:
             event["findings"] = [*(event.get("findings") or []), *old]
-        key = spec.sha(event)[:16]
-        if key in item["seen"]:
-            return
+        item["serial"] += 1
+        key = spec.sha([event, item["serial"]])[:16]
         if kind == "cancel":
             event["dependents"] = sorted(
                 int(n)
@@ -526,7 +529,6 @@ class Engine:
                 if item["n"] in row["needs"] and row["state"] == "open"
             )
         event["key"] = key
-        item["seen"] = [*item["seen"], key][-40:]
         item.update(
             back=item["back"] if item["phase"] == "analysing" else item["phase"],
             phase="analysing", event=event, event_at=self.now,
@@ -553,7 +555,10 @@ class Engine:
         ev, row, p = item["event"], self.row(item["n"]), self.pr(item)
         if row["digest"] != item["spec"]:
             return True  # versions() is waiting for the owner; ask the models again afterwards
+        if self.reverted(item, ev):
+            return True
         same = {k: v for k, v in ev.items() if k not in ("key", "body", "spec", "dependents")}
+        old = ev["spec"] != item["spec"] or stale
         if ev.get("pr") and ev["type"] in ("pr", "checkpoint", "gate-ok", "described", "late"):
             if not p or p.get("error"):
                 raise StepFailed((p or {}).get("error") or f"讀不到 PR #{ev['pr']}")
@@ -570,13 +575,23 @@ class Engine:
                 else:
                     self.queue(item, "moved")
                 return True
-            if p["body"] != ev["body"]:
-                await self.begin(item, ev["type"], **same)
-                return True
-        if ev["spec"] != item["spec"] or stale:
-            await self.begin(item, ev["type"], **{**same, "retry": self.now})
-            return True
-        return False
+            old = old or p["body"] != ev["body"]
+        if old:
+            await self.begin(item, ev["type"], **same)
+        return old
+
+    def reverted(self, item, ev):
+        """The owner opened again what was being wound up. Go back to where the issue was."""
+        p = self.pr(item)
+        if p and p.get("error"):
+            raise StepFailed(p["error"])
+        if ev["type"] == "closed":
+            back = bool(p) and p["state"] != "closed"
+        else:
+            back = ev["type"] == "cancel" and self.row(item["n"])["state"] == "open"
+        if back:
+            item.update(phase=item["back"], result=None, settle=None, quota_since=None, sheets=None)
+        return back
 
     async def conclude(self, item):
         """Limits first, then the public result, then the next phase. Any failed step repeats all of it."""
@@ -638,7 +653,7 @@ class Engine:
             others = "、".join(f"#{a['issue']}" for a in r["affected"]) or "沒有其他單"
             self.p["weekly"].append({"n": n, "text": f"{summary}（{r['total']} 分，影響 {others}）"})
         if ev["type"] in ("pr", "described", "late"):
-            item["analysed"] = {"head": ev["head"], "body": ev["body"]}
+            item["analysed"] = {k: ev[k] for k in ("head", "body", "spec")}
         if answer:
             self.queue(item, "decision", comment=comment)
         elif block:
@@ -650,6 +665,8 @@ class Engine:
             await self.finish(item)
 
     async def finish(self, item):
+        if self.reverted(item, item["settle"]):
+            return
         await self.settle(item, item["settle"])
         item["settle"] = None
 
@@ -677,6 +694,8 @@ class Engine:
             n = a["issue"]
             row, item = self.row(n), self.items.get(n)
             if (item and item["phase"] in TERMINAL) or (row and row["state"] == "closed"):
+                if any(n in r["needs"] and r["state"] == "open" for r in self.f["issues"].values()):
+                    lost.append(f"#{n} 已結束，無法扣住，但還有工作單依賴它")
                 continue
             if not row or row.get("error") or not row["ours"]:
                 lost.append(f"#{n} 不是可扣住的工作單，影響範圍需要你核實")
@@ -704,8 +723,9 @@ class Engine:
             item["passed"] = item["gate"]
             self.hit("gate-" + item["gate"])
             self.queue(
-                item, "approved", gate=item["gate"], pr=item["pr"], review=ev["review"], head=ev["head"]
-            )
+                item, "approved", gate=item["gate"], pr=item["pr"], review=ev["review"], head=ev["head"],
+                body=ev["body"],
+            )  # fmt: skip
         elif kind == "described":
             item["phase"] = "ci"
         elif kind == "closed":
@@ -816,6 +836,8 @@ class Engine:
                 ["請重開工作單，或一併關閉 PR。處理後以 `continue` 繼續。"],
             )  # fmt: skip
             return
+        if phase == "queued" and (item["resume"] or {}).get("kind") in REWORK and not p["draft"]:
+            await self.fx("draft", pr=p["number"])
         action, review = self.verdict(item, p)
         if action == "changes":
             if phase == "queued" and (item["resume"] or {}).get("kind") == "changes":
@@ -827,15 +849,16 @@ class Engine:
                 item["passed"] = None
             self.queue(item, "changes", pr=p["number"], review=review)
         elif phase == "gate":
-            if p["draft"] and action == "approved":
+            if p["draft"] and p["valid"] and action == "approved":
                 item["approval"] = review
                 await self.begin(
                     item, "gate-ok", head=p["sha"], pr=p["number"], review=review, gate=item["gate"]
                 )
         elif phase == "queued" and (item["resume"] or {}).get("kind") == "approved":
             wanted = item["resume"]
-            if action != "approved" or (review, p["sha"]) != (wanted["review"], wanted["head"]):
-                # New commits or a dismissed review: the approval no longer covers this draft.
+            same = (review, p["sha"], p["body"]) == tuple(wanted[k] for k in ("review", "head", "body"))
+            if action != "approved" or not (same and p["valid"] and p["draft"]):
+                # New commits, a new description or a dismissed review: not the draft that was approved.
                 item.update(phase="gate", passed=None, resume=None)
             elif item["gate"] == "prototype" and not row["resume_after"]:
                 self.notice(
@@ -853,9 +876,10 @@ class Engine:
             item["reason"] = "內容待確認"
             return
         if p["sha"] != seen.get("head") or item["respec"] or not p["valid"]:
+            # Recorded first, so a failed step cannot hide that this version was never analysed.
+            self.queue(item, "respec" if item["respec"] else "moved")
             if not p["draft"]:
                 await self.fx("draft", pr=p["number"])
-            self.queue(item, "respec" if item["respec"] else "moved")
             return
         if p["body"] != seen.get("body"):
             if not p["draft"]:
@@ -919,14 +943,15 @@ class Engine:
                 ["分析完成前不會開始任何其他工作。`continue` 會直接以合併內容做影響分析。"], unknown=True,
             )  # fmt: skip
             return
-        if item["analysed"]["body"] != p["body"]:
+        seen, digest = item["analysed"], self.row(n)["digest"]
+        if seen["body"] != p["body"] or (seen["spec"] != item["spec"] and digest == item["spec"]):
             await self.begin(
                 item, "late", head=p["sha"], pr=p["number"], findings=item["event"].get("findings", []),
                 trigger=item["event_at"],
             )  # fmt: skip
             return
         held = self.held(n)
-        if held or self.row(n)["digest"] != item["spec"]:
+        if held or digest != item["spec"]:
             # It is merged, but nothing may build on it before the open question is settled.
             item["reason"] = "已合併，" + ("、".join(held) or "內容待確認") + "，尚未提供給後續工作"
             self.need(item, "held")
@@ -1021,7 +1046,7 @@ class Engine:
             elif not self.p["paused"]:
                 item["reminded"] = True
                 self.queue(item, "errored" if run.get("errored") else "missing")
-                if not self.waits(item):
+                if not self.waits(item) and not self.free(but=n):
                     await self.launch(item)
 
     async def reconcile(self, item, run, clock):
@@ -1039,10 +1064,10 @@ class Engine:
         if arrived:
             await self.send(item)
         elif not absent:
-            item["call"] = None
             await self.ask(
                 item, "rescue", f"#{item['n']} 的執行紀錄對不上", ["請在實作機確認現場。"], rule="lost"
             )  # fmt: skip
+            item["call"] = None
         elif clock > call["until"]:
             self.withdraw(item, "呼叫沒有送達")
 
@@ -1084,13 +1109,15 @@ class Engine:
             i["phase"] == "queued" and (i["resume"] or {}).get("kind") == "moved"
             for i in self.items.values()
         )
+        # Its findings may name any other issue, so nothing else continues before they are settled.
+        carried = moved and any(i["carry"] for i in self.items.values())
         busy = sum(i["phase"] in ("ci", "review") for i in self.items.values())
         waiting = []
         for n, item in self.items.items():
             if item["phase"] != "queued" or self.waits(item):
                 continue
             kind = (item["resume"] or {}).get("kind")
-            if not kind and (moved or busy >= 2):
+            if not kind and (moved or busy >= 2) or carried and kind != "moved":
                 continue
             rank = PRIORITY[kind] + (kind == "approved" and item["gate"] == "prototype") if kind else 5
             waiting.append((rank, item["batch"], item["order"], n))
@@ -1141,6 +1168,7 @@ class Engine:
                 kind=call["kind"],
                 until=call["until"],
                 head=(pr or {}).get("sha"),
+                required=None if item["delivered"] or item["passed"] else self.row(item["n"])["stage"],
                 **values,
             )
         if got.get("refused"):
@@ -1158,11 +1186,12 @@ class Engine:
             return
         self.p["faults"].pop(f"launch #{item['n']}", None)
         if got.get("unsure"):
-            item["call"] = None
+            # The call stays until the question is on GitHub. Asking again sends nothing twice.
             await self.ask(
                 item, "rescue", f"#{item['n']} 是否已送達實作端無法確定",
                 ["系統保留工作目錄，沒有重送。請在實作機確認後再決定。"], private=["狀況：" + got["unsure"]], rule="unsure",
             )  # fmt: skip
+            item["call"] = None
             return
         item["call"] = None
         item["turn"] = got["turn"]

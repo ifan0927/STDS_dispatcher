@@ -169,7 +169,9 @@ async def tick(ctx: ObjectContext, number: int) -> None:
                 ctx.object_send(notice, KEY, {**a, "attempt": 0})
             return None
         if name in REMOTE:
-            return await step(ctx, name, lambda: env.hub.remote(name.replace("_", "-"), a))
+            # Work starts at most once per look. A repeat must first pass every check again.
+            tries = 1 if name in ("start", "resume") else 3
+            return await step(ctx, name, lambda: env.hub.remote(name.replace("_", "-"), a), tries)
         return await step(ctx, name, lambda: getattr(env.hub, name)(**a))
 
     delay, spin = env.interval, await ctx.get("spin", type_hint=int) or 0
@@ -354,19 +356,23 @@ async def model(ctx, name, vendor, prompt, schema, check):
 async def score(ctx, event, got, kept=None):
     data, c = got["data"], got["settings"]
     prompt, version = impact.score_prompt(data), spec.sha([got["data"], got["settings"]])
-    # A model that answered before the other ran out of quota is not asked again for the same material.
-    sheets = dict(kept["sheets"]) if kept and kept["version"] == version else {}
+    # A model that answered, or failed, before the other ran out of quota is not asked again.
+    if not kept or kept["version"] != version:
+        kept = {"version": version, "sheets": {}, "failed": []}
+    sheets, failed = dict(kept["sheets"]), list(kept["failed"])
     for vendor in impact.VENDORS:
-        if vendor in sheets:
+        if vendor in sheets or vendor in failed:
             continue
         answer = await model(
             ctx, "score", vendor, prompt, impact.SCORE_SCHEMA, lambda s: impact.check_sheet(s, data)
         )
         if answer.get("quota"):
-            kept = {"version": version, "sheets": sheets}
+            kept = {"version": version, "sheets": sheets, "failed": failed}
             return {"event": event["key"], "n": event["n"], "status": "quota", "kept": kept}
         if "ok" in answer:
             sheets[vendor] = answer["ok"]
+        else:
+            failed.append(vendor)
     return impact.combine(sheets, data, got["hard"], c)
 
 
