@@ -123,6 +123,19 @@ sudo tailscale serve --bg --tcp 4200 tcp://localhost:4200
 
 選用。在 Claude 建立一個排程任務並加上 API 觸發，把網址填入 `control.toml` 的 `[wake]`，token 放 `/etc/stds-flow/secrets/wake-token`。需要決定時會送出單號、標題與工作單連結，不含信件裡的私下內容。送不出去不影響流程，信件照常寄出。
 
+### 外部心跳
+
+`stds-flow-watch.timer` 每 5 分鐘檢查一次。最近 5 分鐘內有成功看過 GitHub，而且信件寄得出去，才會送心跳。整台主機當掉、流程停住或信件失效時，心跳會停，由外部服務通知。選用，把心跳服務給的網址放進檔案就會啟用：
+
+```bash
+read -rsp "heartbeat url: " U; echo
+printf '%s' "$U" > /etc/stds-flow/secrets/heartbeat-url; unset U
+chown stds-ctl:stds-ctl /etc/stds-flow/secrets/heartbeat-url && chmod 600 /etc/stds-flow/secrets/heartbeat-url
+sudo flowctl watch
+```
+
+服務端設定每 5 分鐘一次，寬限 15 分鐘。通知要走這台主機以外的管道。
+
 ### 觸發計數
 
 `flowctl stats` 列出所有規則，沒發生過的顯示 0。跑完一兩批後，「一般規則」裡一直是 0 的可以考慮拿掉。「保護用」是當機、漏報和冒充的防線，0 次是正常的，不要因此刪除。

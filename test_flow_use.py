@@ -1,8 +1,13 @@
 """What the first rehearsal asked for: how the flow talks to Ifan, and what it settles by itself."""
 
+import os
+import tempfile
+import time
 import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, Mock, patch
 
-from flow import hub, mail
+from flow import ctl, hub, mail
 from flow.ctl import show
 from flowcase import HARD, TWO
 from test_flow_audit import FINDING, Steps
@@ -267,6 +272,50 @@ class Use(Steps):
         self.assertNotIn("#99", show(s))
         self.assertIn("已結束 1 批、2 張", show(s))
         self.assertIn("#99", show(s, True))
+
+
+class Heartbeat(unittest.TestCase):
+    def watch(self, **state):
+        now = int(time.time())
+        s = {
+            "last_ok": now,
+            "last_tick": now,
+            "tick_error": None,
+            "recovering": None,
+            "faults": {},
+            **state,
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "secrets").mkdir()
+            (Path(folder) / "secrets/heartbeat-url").write_text("https://beat.test/secret-id\n")
+            hub_ = Mock()
+            with (
+                patch.object(ctl, "CONFIG", f"{folder}/control.toml"),
+                patch.object(ctl, "direct", return_value=hub_),
+                patch.dict(os.environ, STATE_DIRECTORY=folder),
+                patch.object(ctl.urllib.request, "urlopen", side_effect=self.answer) as sent,
+            ):
+                try:
+                    ctl.watch(lambda *_: s)
+                    error = None
+                except RuntimeError as exc:
+                    error = str(exc)
+        return sent.call_count, error
+
+    def setUp(self):
+        self.answer = None
+
+    def test_it_beats_only_while_the_flow_and_the_mail_work(self):
+        self.answer = [MagicMock()]
+        self.assertEqual(self.watch(), (1, None))
+        self.assertEqual(self.watch(last_ok=int(time.time()) - 900)[0], 0)
+        self.assertEqual(self.watch(faults={"mail ask-1": {}})[0], 0)
+
+    def test_a_failed_beat_does_not_show_its_address(self):
+        self.answer = OSError("https://beat.test/secret-id")
+        count, error = self.watch()
+        self.assertEqual(count, 1)
+        self.assertNotIn("secret-id", error)
 
 
 class Mail(unittest.TestCase):

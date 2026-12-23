@@ -8,6 +8,7 @@ import socket
 import sys
 import time
 import tomllib
+import urllib.request
 from pathlib import Path
 
 CONFIG = os.environ.get("STDS_CONTROL_CONFIG", "/etc/stds-flow/control.toml")
@@ -182,6 +183,9 @@ def watch(call):
         why = str(exc)
     if not why:
         stamp.unlink(missing_ok=True)
+        if any(name.startswith("mail ") for name in s["faults"]):
+            raise RuntimeError("信件寄不出去，不送心跳")  # the outside service then speaks up instead
+        beat()
         return "ok"
     try:
         call("control", {"op": "wake"})
@@ -196,6 +200,19 @@ def watch(call):
         )
         stamp.touch()
     raise RuntimeError(why)
+
+
+def beat():
+    """Tell an outside service that all is well. Its silence is the alarm when this host is gone."""
+    path = Path(CONFIG).parent / "secrets/heartbeat-url"
+    if not path.exists():
+        return
+    try:
+        with urllib.request.urlopen(path.read_text().strip(), timeout=15) as r:
+            r.read()
+    except (OSError, ValueError) as exc:
+        # The address is the only credential, so it stays out of the message.
+        raise RuntimeError(f"心跳送不出去：{getattr(exc, 'code', type(exc).__name__)}") from None
 
 
 def doctor(call):
