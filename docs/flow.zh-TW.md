@@ -22,6 +22,14 @@ GitHub 保存業務事實，Restate 保存流程走到哪裡。規劃機決定�
 
 測試 repo 需要：主分支 `dev`、`docs/agents/coordinator.md`、`docs/rules/`、`docs/deferred.md`，以及 `pulls.py` 的 `WORKFLOWS` 列出的三個檢查名稱。
 
+### 換目標
+
+兩邊都暫停且沒有進行中的工作時才換。資料改名留存，不刪除：
+
+1. 實作機：改 `environment` 的 `STDS_REPO_SLUG` 與 `agent.toml` 的 `repo`，把 `~/.local/state/stds-flow` 改名。
+2. GitHub App 改裝到新的 repo。
+3. 規劃機：停掉 `stds-flow-watch.timer`、`stds-flow`、`stds-restate`，把 `/var/lib/stds-restate` 改名並重建空目錄，改 `environment`，再啟動、`register`、`wake`、`doctor`。
+
 ## 實作機
 
 以原本執行 Paseo 的使用者操作：
@@ -111,13 +119,13 @@ for v in claude codex; do sudo -u stds-ctl python3 -c 'import socket,sys; s=sock
 
 ### 預覽網址
 
-在實作機執行一次，之後開機自動生效。同一個 tailnet 的裝置都連得到 4200，要限制對象請用 Tailscale 的存取規則：
+在實作機執行一次，之後開機自動生效。連得到的對象由 Tailscale 的存取規則決定：
 
 ```bash
-sudo tailscale serve --bg --tcp 4200 tcp://localhost:4200
+sudo tailscale serve --bg --https=4200 http://localhost:4200
 ```
 
-規劃機的 `control.toml` 在 `[preview]` 填 `http://<實作機的 Tailscale IP>:4200`。預覽沒開時連不上是正常的。
+規劃機的 `control.toml` 在 `[preview]` 填它印出的 `.ts.net` 網址。Google 登入不接受 IP 或 HTTP 的 callback，所以要用這個網址，並在實作機目標 repo 的 `.env` 設成 `APP_BASE_URL`。預覽沒開時連不上是正常的。
 
 ### 叫醒規劃用的 Claude
 
@@ -144,13 +152,13 @@ sudo flowctl watch
 
 ### Restate UI
 
-平常用不到。某張單卡住、`flowctl status` 看不出原因時，從自己的電腦開通道：
+平常用不到。某張單卡住、`flowctl status` 看不出原因時，在規劃機執行一次，之後開機自動生效：
 
 ```bash
-ssh -N -L 9070:/var/lib/stds-restate/stds/admin.sock <可用 root 登入的規劃機>
+sudo tailscale serve --bg --https=9070 unix:/var/lib/stds-restate/stds/admin.sock
 ```
 
-再開 http://localhost:9070 。State 是目前資料，Invocations 是執行紀錄。主流程的紀錄留 1 小時，分析留 1 天。從這裡可以取消執行和改寫狀態，只看不要改，也不要轉到對外的連接埠。用完關掉通道。
+再開它印出的 `.ts.net` 網址。State 是目前資料，Invocations 是執行紀錄。主流程的紀錄留 1 小時，分析留 1 天。從這裡可以取消執行和改寫狀態，只看不要改。它沒有登入，只能用 `serve` 開給自己的 tailnet，不可用 `funnel`。同一個 tailnet 使用者的裝置都連得到，包含實作機，這是擁有者評估後接受的。
 
 ### 批次單
 

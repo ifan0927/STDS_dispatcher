@@ -24,8 +24,8 @@ to = "owner@example.com"
 
 [preview]
 # The address in the walkthrough mail. The implementation host serves port 4200 to the tailnet only:
-#   sudo tailscale serve --bg --tcp 4200 tcp://localhost:4200
-url = "http://100.x.y.z:4200"
+#   sudo tailscale serve --bg --https=4200 http://localhost:4200
+url = "https://host.tailnet.ts.net:4200"
 
 # Optional. Starts a Claude scheduled task (API trigger) whenever a decision is needed.
 # The token goes into secrets/wake-token. Without this section only the mail is sent.
