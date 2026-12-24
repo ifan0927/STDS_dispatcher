@@ -1,5 +1,6 @@
 """What the first rehearsal asked for: how the flow talks to Ifan, and what it settles by itself."""
 
+import json
 import os
 import tempfile
 import time
@@ -7,8 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
-from flow import agent, ctl, hub, mail
+from flow import agent, ctl, hub, mail, spec
 from flow.ctl import show
+from flow.hub import Facts
 from flowcase import HARD, TWO
 from target import OWNER
 from test_flow_audit import FINDING, Steps
@@ -73,7 +75,7 @@ class Use(Steps):
         self.batch(99)
         self.go()
         pr = self.checkpoint(99, "tests")
-        self.wait(99, "等先審")
+        self.s.until(lambda: self.turns("需要測試先審"))
         self.update()
         self.settle()
         self.review(pr, "COMMENTED", "/tests-ok")
@@ -84,7 +86,7 @@ class Use(Steps):
         self.batch(99)
         self.go()
         pr = self.checkpoint(99, "tests")
-        self.wait(99, "等先審")
+        self.s.until(lambda: self.turns("需要測試先審"))
         self.update()
         self.settle()
         self.review(pr, "CHANGES_REQUESTED", "改一下")
@@ -185,7 +187,7 @@ class Use(Steps):
         pr = self.deliver(99)
         ticket, keys = self.ticket(99)
         self.green(pr)
-        self.s.until(lambda: self.status(99)["reason"] == "先回答提問，再審查")
+        self.s.until(lambda: self.status(99)["reason"] == "#99 的影響需要你決定")
         self.settle()
         self.assertEqual(self.status(99)["state"], "等 Ifan")
         self.assertTrue(self.w.read()["prs"][str(pr)]["draft"])
@@ -214,7 +216,7 @@ class Use(Steps):
                 self.checkpoint(99, gate)
                 ticket, keys = self.ticket(99)
                 self.settle(15)
-                self.assertEqual(self.status(99)["reason"], "先回答提問，再審查")
+                self.assertEqual(self.status(99)["reason"], "#99 的影響需要你決定")
                 self.assertFalse(self.turns())
                 self.assertFalse(self.log("preview 99"))
                 self.decide(99, ticket, release=keys)
@@ -233,7 +235,9 @@ class Use(Steps):
         pr = self.deliver(99)
         ticket, keys = self.ticket(99)
         self.assertTrue(keys)
+        self.decide(99, ticket)  # answered, but the hold on the other issue stays
         self.green(pr)
+        self.s.until(lambda: self.turns("需要最終審查與合併"))
         self.review(pr, "APPROVED")
         self.merge(pr)
         self.wait(99, "已結案")
@@ -244,6 +248,165 @@ class Use(Steps):
         self.assertIn(f"`{ticket}`", text)
         self.decide(99, ticket, release=keys)
         self.s.until(lambda: self.w.read()["issues"]["900"]["state"] == "closed")
+
+    # An answer about delivered work says whether the pull request has to change
+
+    def delivered(self, stage, free=False):
+        """Issue 99 has handed in its work, everything is green, and its question waits for the answer."""
+        self.issue(99, level=HARD if stage == "tests" else "standard。")
+        if stage == "prototype":
+            self.issue(99, "Resume-after: #98 merged", title="原型走查：頁面")
+            self.issue(98)
+        self.issue(100, "Depends-on: #99 merged")
+        self.batch(99)
+        first = {
+            "scores": TWO,
+            "affected": [{"issue": 100, "sections": ["參考"], "reason": "x"}] if free else [],
+        }
+        self.script(99, claude=[first, {}], codex=[first, {}])
+        self.go()
+        pr = self.deliver(99) if stage == "pr" else self.checkpoint(99, stage)
+        self.green(pr)
+        ticket, keys = self.ticket(99)
+        self.assertEqual(bool(keys), free)
+        self.settle(6)
+        self.assertFalse(self.turns())
+        return pr, ticket, keys
+
+    def act(self, step, pr, ticket, keys):
+        if step == "edit":
+            with self.w.open() as w:
+                w["issues"]["99"]["body"] += "\n新的說明。\n"
+        elif step == "request":
+            self.review(pr, "CHANGES_REQUESTED", "改")
+        else:
+            self.decide(99, ticket, result=step, release=keys)
+
+    def test_revise_never_asks_for_a_review_whatever_the_order(self):
+        orders = [
+            ["revise"],
+            ["edit", "revise"],
+            ["revise", "edit"],
+            ["request", "revise"],
+            ["revise", "request"],
+        ]
+        for stage in ("pr", "tests", "prototype"):
+            for free in (False, True):
+                for steps in orders:
+                    with self.subTest(stage=stage, free=free, steps=steps):
+                        pr, *question = self.delivered(stage, free)
+                        for step in steps:
+                            self.act(step, pr, *question)
+                            self.settle(3)
+                        self.settle(8)
+                        self.assertFalse(self.turns())
+                        self.assertTrue(self.w.read()["prs"][str(pr)]["draft"])
+                        (line,) = self.log("resume 99")
+                        self.assertIn("has to change. Read issue #99 again", line)
+                        self.finish()
+                        self.setUp()
+
+    def test_a_change_during_one_look_sends_no_early_review(self):
+        """The issues are read first and the decisions last. Both changes land in between."""
+        for free in (False, True):
+            for steps in (["edit", "revise"], ["request", "revise"], ["revise", "edit"]):
+                with self.subTest(free=free, steps=steps):
+                    pr, *question = self.delivered("pr", free)
+                    todo, read = list(steps), Facts.agent
+
+                    def late(facts, *a):
+                        found = read(facts, *a)
+                        while todo:
+                            self.act(todo.pop(0), pr, *question)
+                        return found
+
+                    with patch.object(Facts, "agent", late):
+                        self.settle(2)
+                    self.settle(8)
+                    self.assertFalse(todo)
+                    self.assertFalse(self.turns())
+                    self.assertEqual(len(self.log("resume 99")), 1)
+                    self.finish()
+                    self.setUp()
+
+    def test_an_answer_that_does_not_say_which_is_not_taken(self):
+        for stage in ("pr", "tests"):
+            with self.subTest(stage=stage):
+                pr, ticket, keys = self.delivered(stage, free=True)
+                self.decide(99, ticket, result="continue", release=keys)
+                self.settle(8)
+                self.assertFalse(self.turns())
+                self.assertFalse(self.log("resume 99"))
+                self.assertEqual(self.status(99)["state"], "等 Ifan")
+                self.assertTrue(self.w.read()["prs"][str(pr)]["draft"])
+                self.assertTrue(spec.holds(self.body(100)))
+                self.assertEqual(len([c for c in self.comments(99) if "這則決議還沒採用" in c]), 1)
+                self.assertEqual(len(self.mails("的決議還沒採用")), 1)
+                self.decide(99, ticket, result="accept", release=keys)
+                self.s.until(self.turns)
+                self.settle()
+                self.assertEqual(len(self.turns()), 1)
+                self.assertFalse(spec.holds(self.body(100)))
+                self.finish()
+                self.setUp()
+
+    def test_accept_after_an_edit_goes_to_the_implementer_first(self):
+        for stage in ("pr", "tests"):
+            for step in ("edit", "request"):
+                with self.subTest(stage=stage, step=step):
+                    pr, *question = self.delivered(stage)
+                    self.act(step, pr, *question)
+                    self.act("accept", pr, *question)
+                    self.s.until(lambda: self.log("resume 99"))
+                    self.settle()
+                    self.assertFalse(self.turns())
+                    self.finish()
+                    self.setUp()
+
+    def test_a_revision_without_any_change_is_asked_about(self):
+        for change in (False, True):
+            with self.subTest(change=change):
+                pr, ticket, _ = self.delivered("pr")
+                self.decide(99, ticket, result="revise")
+                if change:
+                    self.deliver(99)
+                else:
+                    r = self.running(99)
+                    with self.w.open() as w:
+                        reviewer = [k for k in w["sessions"] if k.startswith("rev")][-1]
+                    with self.s.agent() as a:
+                        a.report(r["id"], "pr", pr=pr, findings=[], reviewer=reviewer)
+                    self.stop(99)
+                self.green(pr)
+                self.settle(12)
+                self.assertEqual(bool(self.turns()), change)
+                if not change:
+                    self.assertIn("PR 和說明都沒有變", self.mails("需要你決定")[-1]["text"])
+                    self.decide(99, self.ticket(99)[0], result="accept")
+                    self.s.until(lambda: self.turns("需要最終審查與合併"))
+                self.finish()
+                self.setUp()
+
+    def test_revise_after_the_tests_were_approved_repeats_the_checkpoint(self):
+        self.issue(99, level=HARD)
+        self.batch(99)
+        self.script(99, claude=[{}, {"scores": TWO}, {}], codex=[{}, {"scores": TWO}, {}])
+        self.go()
+        pr = self.checkpoint(99, "tests")
+        self.s.until(lambda: self.turns("需要測試先審"))
+        self.review(pr, "COMMENTED", "/tests-ok")
+        self.decide(99, self.ticket(99)[0], result="revise")
+        self.checkpoint(99, "tests")
+        self.s.until(lambda: len(self.turns("需要測試先審")) == 2)
+        self.assertFalse(self.log("resume 99 Owner approved"))
+
+    def test_a_question_from_before_the_upgrade_still_takes_continue(self):
+        _, ticket, _ = self.delivered("pr")
+        project = json.loads(self.s.state["project"])
+        project["tickets"][ticket].pop("choice")
+        self.s.state["project"] = json.dumps(project)
+        self.decide(99, ticket, result="continue")
+        self.s.until(lambda: self.turns("需要最終審查與合併"))
 
     # The walkthrough
 
@@ -363,7 +526,7 @@ class Use(Steps):
                 self.batch(99, 100)
                 self.go()
                 self.deliver(99, findings=[{**FINDING, "kind": kind}])
-                self.wait(99, "等 CI")
+                self.wait(99, "等 Ifan" if held else "等 CI")
                 self.settle()
                 self.assertEqual(bool(self.comments(99)), held)
                 self.finish()
@@ -378,7 +541,7 @@ class Use(Steps):
                 self.deliver(
                     97, findings=[{**FINDING, "targets": [98], "sections": sections, "kind": "change"}]
                 )
-                self.wait(97, "等 CI")
+                self.wait(97, "等 Ifan" if held else "等 CI")
                 self.settle()
                 self.assertEqual(bool(self.comments(97)), held)
                 self.finish()
@@ -401,7 +564,8 @@ class Use(Steps):
         self.assertIn("#99 需要你決定：規則不同", m["subject"])
         self.assertIn("規則明確性 2 分（Claude）", m["text"])
         self.assertIn("已扣住：#100", m["text"])
-        self.assertIn("#99 本身不受影響", m["text"])
+        self.assertIn("#99 本身也在等這個決定", m["text"])
+        self.assertIn("照現況（`accept`）還是要修改（`revise`）", m["text"])
 
     # The board
 

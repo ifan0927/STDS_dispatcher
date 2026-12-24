@@ -223,7 +223,11 @@ class Acceptance(unittest.TestCase):
             k for k in text.split("keys=")[1].split(" ")[0].split(",") if k != "-"
         ]
 
-    def decide(self, n, ticket, result="continue", release=(), author=OWNER):
+    def decide(self, n, ticket, result=None, release=(), author=OWNER):
+        """Without a result: go on as things are, in the word that this question offers for it."""
+        if not result:
+            offered = any(f"ticket={ticket} result=accept" in c for c in self.comments(n))
+            result = "accept" if offered else "continue"
         tail = f" release={','.join(release)}" if release else ""
         with self.w.open() as w:
             w["serial"] += 1

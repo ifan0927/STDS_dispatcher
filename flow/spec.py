@@ -15,7 +15,7 @@ _HOLD = re.compile(rf"Hold: ({_KEY}) stage=start ref=#([1-9][0-9]*)/ticket/([0-9
 _LOOKS_LIKE_HOLD = re.compile(r"(?i)^(?:[-*+]\s+)?holds?\b")
 QUESTION = re.compile(r"<!-- stds:question v=2 ticket=([0-9a-f]{10}) ")
 _DECISION = re.compile(
-    rf"<!-- stds:decision ticket=([0-9a-f]{{10}}) result=(continue|redo)(?: release=({_KEY}(?:,{_KEY})*))? -->"
+    rf"<!-- stds:decision ticket=([0-9a-f]{{10}}) result=(continue|accept|revise|redo)(?: release=({_KEY}(?:,{_KEY})*))? -->"
 )
 
 
@@ -159,13 +159,22 @@ def drop_hold(body, key):
 # Questions and decisions
 
 
-def question(ticket, source, title, lines, keys=()):
+def question(ticket, source, title, lines, keys=(), choice=False):
     """A public question posted by the App. The first line is machine-read, the rest is for people."""
     marker = f"<!-- stds:question v=2 ticket={ticket} keys={','.join(keys) or '-'} -->"
     release = f" release={','.join(keys)}" if keys else ""
     body = [marker, f"**{title}**", "", *lines]
     if keys:
         body += ["", "扣住：" + "、".join(f"`{k}`" for k in keys)]
+    if choice:
+        body += [
+            "",
+            f"決定後在 #{source} 留言，第一行從下面兩個選一個照抄，下一行起寫決定：",
+            f"- 照現況，PR 不用改：`<!-- stds:decision ticket={ticket} result=accept{release} -->`",
+            f"- 要修改 PR：`<!-- stds:decision ticket={ticket} result=revise{release} -->`",
+            "`release` 只列要解除的扣住。要用新的分支重做時改為 `result=redo`。",
+        ]
+        return "\n".join(body)
     body += [
         "",
         f"決定後在 #{source} 留言，第一行為 "
@@ -173,6 +182,19 @@ def question(ticket, source, title, lines, keys=()):
         "`release` 只列要解除的扣住。要用新的分支重做時改為 `result=redo`。",
     ]
     return "\n".join(body)
+
+
+def unclear(ticket, comment):
+    """The reply to an answer that does not say whether the pull request has to change."""
+    return "\n".join(
+        [
+            f"<!-- stds:unclear v=2 ticket={ticket} comment={comment} -->",
+            "**這則決議還沒採用**",
+            "",
+            "這個提問要選 `result=accept`（照現況，PR 不用改）或 `result=revise`（要修改 PR）。",
+            "請重新留一則，格式照上面的提問。在那之前流程不會繼續這張單。",
+        ]
+    )
 
 
 def asked(comments, ticket, app):

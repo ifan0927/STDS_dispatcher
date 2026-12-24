@@ -28,6 +28,7 @@ PRIORITY = {
     "missing": 1,
     "errored": 1,
     "changes": 1,
+    "revise": 1,
     "ci": 1,
     "conflict": 1,
     "moved": 1,
@@ -37,7 +38,9 @@ PRIORITY = {
 }
 NEW = 5
 
-REWORK = ("changes", "moved", "respec", "conflict")
+REWORK = ("changes", "revise", "moved", "respec", "conflict")
+# Questions about work that is already on a pull request. The answer must say whether it has to change.
+DELIVERED = ("pr", "described", "checkpoint", "gate-ok")
 
 
 class StepFailed(Exception):
@@ -80,7 +83,7 @@ def new_item(n, batch, order, digest):
         "resume": None, "used": [], "repairs": {}, "last_repair": None,
         "since": 0, "missing_since": None, "merged_since": None, "respec": False, "assigned": None,
         "trusted_at": 0, "settle": None, "redo": False, "need": None, "handled": [], "carry": [], "sheets": None,
-        "shown": False, "no_preview": None, "balked": 0,
+        "shown": False, "no_preview": None, "balked": 0, "revised": None,
     }  # fmt: skip
 
 
@@ -243,9 +246,9 @@ class Engine:
                 {"key": key, "n": n, "subject": subject, "lines": lines, "legacy": legacy, "steps": list(steps)}
             )  # fmt: skip
 
-    def decision(self, ticket, n, brief, title, lines, url, legacy=False):
+    def decision(self, ticket, n, brief, title, lines, url, legacy=False, choice=False):
         subject = f"#{n} 需要你決定：" + brief.removeprefix(f"#{n} ")
-        self.notice(f"ask-{ticket}", n, subject, [title, *lines], legacy, mail.ask(url))
+        self.notice(f"ask-{ticket}", n, subject, [title, *lines], legacy, mail.ask(url, choice))
 
     def turn(self, item, kind, key, preview=None):
         """The owner's turn at a review. One mail per version, with the exact clicks."""
@@ -430,6 +433,17 @@ class Engine:
                 continue  # answered for a text that is no longer the approved one
             if source and source["phase"] == "analysing" and source["event"]["key"][:10] == ticket:
                 continue  # answered before the question was settled; the answer stays on GitHub
+            left = source and (self.pr(source) or {}).get("state") in ("merged", "closed")
+            if t and t["block"] and t.get("choice") and ds[-1]["result"] == "continue" and not left:
+                # It does not say whether the pull request has to change, so nothing is applied or released.
+                if t.get("unclear") != ds[-1]["id"]:
+                    await self.fx("unclear", n=ds[0]["issue"], ticket=ticket, comment=ds[-1]["id"])
+                    self.notice(
+                        f"unclear-{ds[-1]['id']}", ds[0]["issue"], f"#{ds[0]['issue']} 的決議還沒採用",
+                        ["沒有說 PR 要不要修改。請改用 `result=accept` 或 `result=revise` 重新回覆。"],
+                    )  # fmt: skip
+                    t["unclear"] = ds[-1]["id"]
+                continue
             again = bool(t and source) and ds[-1]["result"] == "redo" and not t["block"]
             again = again and source["phase"] not in TERMINAL and not t.get("redone")
             if again and source["phase"] in ("running", "analysing"):
@@ -490,8 +504,14 @@ class Engine:
             )
             return
         item.update(why=None, ticket=None, reason=None, back=None)
-        if why == "impact":
-            item.update(phase="analysing", settle=item["event"], result=None)
+        if why == "impact" and d["result"] == "revise":
+            if item["event"]["type"] != "gate-ok":
+                await self.settle(item, item["event"])
+            # A report of exactly this version would mean that nothing was changed.
+            item["revised"] = [item["event"]["head"], item["event"]["body"]]
+            self.queue(item, "revise", comment=d["id"], pr=item["pr"])
+        elif why == "impact":
+            item.update(phase="analysing", settle=item["event"], result=None, revised=None)
         elif why == "unreported":
             item["phase"] = back
             await self.begin(
@@ -678,13 +698,18 @@ class Engine:
             reasons.append("缺評：" + "、".join(r["missing"]))
         if r["total"] is not None and (r["total"] >= r["threshold"] or 3 in r["axes"]):
             reasons.append(f"影響 {r['total']} 分（閾值 {r['threshold']}）")
+        if ev["type"] in ("pr", "checkpoint") and item.get("revised") == [ev["head"], ev["body"]]:
+            notify = True
+            reasons.append("上次決議要修改 PR，但交回來的 PR 和說明都沒有變")
         answer = r["answer"] if ev["type"] == "ask" and not notify and r["total"] == 0 else None
         block, comment, ticket = False, None, ev["key"][:10]
         summary = next((s["summary"] for s in r["sheets"].values()), "")
         if notify or ev["type"] == "ask" and not answer:
             keys, placed, lost = await self.restrain(n, ticket, r["affected"]) if notify else ([], [], [])
             reasons += lost
-            block = bool(ev["type"] == "ask" or r["status"] != "scored" or r["own"] or not keys)
+            # After the merge there is nothing left to revise.
+            choice = ev["type"] in DELIVERED and (self.pr(item) or {}).get("state") != "merged"
+            block = bool(ev["type"] == "ask" or choice or r["status"] != "scored" or r["own"] or not keys)
             if ev["type"] == "ask":
                 q = ev["ask"]
                 title = f"#{n} 需要規劃決定"
@@ -696,11 +721,13 @@ class Engine:
                 lines = [summary, *reasons]
                 if block:
                     lines.append(f"#{n} 本身也在等這個決定。")
-            url = await self.fx("question", n=n, ticket=ticket, title=title, lines=lines, keys=keys)
+            url = await self.fx(
+                "question", n=n, ticket=ticket, title=title, lines=lines, keys=keys, choice=choice
+            )
             self.p["tickets"].setdefault(
                 ticket,
                 {"issue": n, "keys": keys, "placed": placed, "block": block,
-                 "unknown": r["status"] != "scored" or bool(lost), "version": None},
+                 "unknown": r["status"] != "scored" or bool(lost), "version": None, "choice": choice},
             )  # fmt: skip
             brief = ev["ask"]["question"] if ev["type"] == "ask" else summary or title
             more = impact.because(r)
@@ -709,7 +736,7 @@ class Engine:
             if not block:
                 more.append(f"#{n} 本身不受影響。輪到你審查時會另外寄信，不用先看 PR。")
             short = brief if len(brief) <= 50 else brief[:50] + "…"
-            self.decision(ticket, n, short, title, [*lines, *more], url, legacy=True)
+            self.decision(ticket, n, short, title, [*lines, *more], url, legacy=True, choice=choice)
             held = "，扣住 " + "、".join(keys) if keys else ""
             done = f"等 Ifan 決定（ticket `{ticket}`）{held}"
         elif answer:
@@ -921,7 +948,7 @@ class Engine:
             await self.fx("draft", pr=p["number"])
         action, review = self.verdict(item, p)
         if action == "changes":
-            if phase == "queued" and (item["resume"] or {}).get("kind") == "changes":
+            if phase == "queued" and (item["resume"] or {}).get("kind") in ("changes", "revise"):
                 return
             if not p["draft"]:
                 await self.fx("draft", pr=p["number"])
@@ -932,7 +959,9 @@ class Engine:
             return
         if phase in ("gate", "ci", "review"):
             self.unheard(item, p, action)
-        if phase == "gate":
+        if phase == "gate" and item["respec"] and not item["shown"]:
+            self.queue(item, "respec")  # edited before anybody was asked to look at it
+        elif phase == "gate":
             if p["draft"] and p["valid"] and action == "approved":
                 item["approval"] = review
                 await self.begin(
@@ -1358,7 +1387,7 @@ class Engine:
                 for k, v in call["values"].items()
                 if k in ("pr", "review", "comment", "gate", "jobs")
             }
-            if call["kind"] not in ("changes", "ci", "approved", "conflict"):
+            if call["kind"] not in ("changes", "revise", "ci", "approved", "conflict"):
                 values.pop("pr", None)
             got = await self.fx(
                 "resume",

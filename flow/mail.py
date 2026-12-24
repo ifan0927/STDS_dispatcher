@@ -13,9 +13,10 @@ TURNS = {
 }
 
 
-def ask(url):
+def ask(url, choice=False):
     return [
         "把這封信貼到 Claude 專案討論。",
+        *(["決定 PR 照現況（`accept`）還是要修改（`revise`）。"] if choice else []),
         "決定後由 Claude 貼出決議，流程會自動繼續。",
         f"要自己回覆的話，格式寫在這則留言：{url}",
     ]

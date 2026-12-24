@@ -278,7 +278,7 @@ class Flow(Acceptance):
                 with self.w.open() as w:
                     w["crash"] = "comment"
                 self.deliver(99)
-        self.wait(99, "等 CI", 60)
+        self.wait(99, "等 Ifan", 60)
         self.assertEqual(self.started(99), 1)
         self.assertEqual(len([c for c in self.comments(99) if "stds:question" in c]), 1)
         self.assertEqual(len(self.comments(900)), 1)
