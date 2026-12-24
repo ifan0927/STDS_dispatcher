@@ -519,7 +519,8 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.paths = {v: f"{folder.name}/{v}.sock" for v in impact.VENDORS}
-        self.stuck = set()
+        self.stuck, self.dying = set(), set()
+        self.calls = []
         for vendor, path in self.paths.items():
             server = await asyncio.start_unix_server(self.scorer(vendor), path)
             self.addCleanup(server.close)
@@ -532,15 +533,21 @@ class Queue(unittest.IsolatedAsyncioTestCase):
             if busy:
                 return writer.close()
             busy = True
+            self.calls.append(vendor)
             await reader.read()
             await asyncio.sleep(0.6 if vendor in self.stuck else 0.1)
+            if vendor in self.dying:
+                busy = False
+                return writer.close()
             sheet = {
                 "scores": {a: {"score": 0, "evidence": "diff"} for a in impact.AXES}, "affected": [], "needs": [],
                 "sensitive": [], "paths": [], "unclear": False, "answer": None, "summary": "無差額",
             }  # fmt: skip
             writer.write(json.dumps({"ok": sheet}).encode())
-            busy = False
             writer.close()
+            # The answer is out, but systemd counts the connection until the process is gone.
+            await asyncio.sleep(0.05)
+            busy = False
 
         return answer
 
@@ -576,8 +583,18 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ok", other)
         self.assertIn("ok", await first)
 
+    async def test_a_scorer_that_dies_at_work_is_not_started_again(self):
+        self.dying.add("claude")
+        with patch.object(service, "DROPPED", 0.05):
+            answer = await service.ask_model(self.paths["claude"], "p", {})
+        self.assertIn("無法使用", answer["bad"])
+        self.assertEqual(self.calls, ["claude"])
+
     def test_a_turn_fits_into_the_time_restate_allows(self):
-        self.assertLess(service.QUEUE_LIMIT + service.SCORE_LIMIT, service.SHORT.total_seconds())
+        reconnecting = sum(service.PAUSES) + len(service.PAUSES) * service.DROPPED
+        self.assertLess(
+            service.QUEUE_LIMIT + reconnecting + service.SCORE_LIMIT, service.SHORT.total_seconds()
+        )
 
 
 class Stats(unittest.TestCase):
