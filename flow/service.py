@@ -32,6 +32,8 @@ log = logging.getLogger("stds-flow")
 KEY = "STDS"
 QUIET, BUSY = 60, 2
 SCORE_LIMIT = 300
+# How long one attempt waits for its turn. Together with SCORE_LIMIT it stays below SHORT.
+QUEUE_LIMIT = 290
 FACTS_NEED = ("phase", "pr", "passed", "spec", "batch", "branch", "trusted_at")
 REMOTE = {"start", "resume", "ready", "draft", "review", "ack", "forget", "preview_start", "preview_stop"}
 SHORT = timedelta(minutes=10)
@@ -76,7 +78,23 @@ class Env:
         return await ask_model(self.c["score"][vendor], prompt, schema)
 
 
+# One line per scoring service. Its socket takes a single connection and drops any other (MaxConnections=1).
+_lines = {}
+
+
 async def ask_model(socket, prompt, schema):
+    line = _lines.setdefault(socket, asyncio.Lock())
+    try:
+        await asyncio.wait_for(line.acquire(), QUEUE_LIMIT)
+    except TimeoutError:
+        return {"bad": "排隊逾時"}
+    try:
+        return await _ask(socket, prompt, schema)
+    finally:
+        line.release()
+
+
+async def _ask(socket, prompt, schema):
     async def talk():
         reader, writer = await asyncio.open_unix_connection(socket, limit=2**22)
         try:
