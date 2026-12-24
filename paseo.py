@@ -44,6 +44,20 @@ def _is_zero(value):
     return type(value) is int and value == 0
 
 
+def open_work(agent):
+    """Why one `ls` row still counts as active, or None. The same signs that make quiet() say no."""
+    status = agent.get("status")
+    if status not in _STOPPED:
+        return f"status {status}"
+    background = agent.get("backgroundWork") or {}
+    count = background.get("count") or background.get("runningCount")
+    if count:
+        return f"{count} background process(es) left open"
+    if agent.get("waitingOn"):
+        return f"waiting for {agent['waitingOn']} other session(s)"
+    return None
+
+
 class Paseo:
     def __init__(self, c):
         self.c = c

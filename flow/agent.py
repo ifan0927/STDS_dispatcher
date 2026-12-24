@@ -26,7 +26,7 @@ import protocol
 from checkout import Checkout
 from flow import spec
 from github import GitHub
-from paseo import _PARENT, _STOPPED, Paseo
+from paseo import _PARENT, _STOPPED, Paseo, open_work
 from preview import Preview
 from state import locked
 from target import BOT
@@ -145,6 +145,8 @@ class Agent:
         require(not self.s["preview"], "A preview is using the checkout")
         require(r["phase"] == "running", "This run is not waiting for a report")
         require(kind in ("ask", "checkpoint", "pr", "fail"), "Unknown report")
+        if kind != "fail":  # a call for help always gets through
+            self._workers_done(r)
         out = {
             "id": f"{key}-{r['turn']}",
             "issue": r["issue"],
@@ -200,6 +202,38 @@ class Agent:
         self.save()
         return {"received": kind, "run": key, "turn": r["turn"]}
 
+    @staticmethod
+    def _below(agents, root):
+        """The sessions that this one opened, directly or through another session."""
+
+        def under(key):
+            seen = set()
+            while key and key != root and key not in seen:
+                seen.add(key)
+                key = agents.get(key, {}).get("labels", {}).get(_PARENT)
+            return key == root
+
+        return {k for k in agents if k != root and under(k)}
+
+    def _workers_done(self, r):
+        """A worker that left something open keeps the checkout from everybody. Only the coordinator knows
+        what it is, and after an accepted report the coordinator is gone. Nothing is closed from here."""
+        agents = self.paseo._agents()
+        left = [
+            f"{k} ({why})"
+            for k in sorted(self._below(agents, r["agent"]))
+            if (why := open_work(agents[k]))
+        ]
+        require(
+            not left,
+            "Report not accepted, nothing was recorded. Workers that are not finished: "
+            + "; ".join(left)
+            + ". "
+            "If a worker is still working, wait for it. If it is done, send it a message to end every shell and "
+            "process it opened, such as an idle bash. Do not archive the implementer, it is needed again. Wait ten "
+            "seconds, then send the same report again. If it cannot be closed, use Q fail and name the worker.",
+        )
+
     def _reviewed(self, r, reviewer):
         """The cross-vendor review: a finished session below this coordinator, by another vendor.
 
@@ -209,25 +243,18 @@ class Agent:
         agents = self.paseo._agents()
         require(reviewer in agents and reviewer != r["agent"], "Unknown reviewer session")
 
-        def below(key):
-            seen = set()
-            while key and key != r["agent"] and key not in seen:
-                seen.add(key)
-                key = agents.get(key, {}).get("labels", {}).get(_PARENT)
-            return key == r["agent"]
+        below = self._below(agents, r["agent"])
 
         def vendor(key):
             return str(agents[key].get("provider") or "").partition("/")[0]
 
         me = agents[reviewer]
-        require(below(reviewer), "The reviewer session does not belong to this run")
+        require(reviewer in below, "The reviewer session does not belong to this run")
         require(me.get("status") in _STOPPED - {"error"}, "The review has not finished successfully")
         others = [
             k
-            for k in agents
-            if k not in (reviewer, r["agent"])
-            and below(k)
-            and str(agents[k].get("createdAt") or "") < str(me.get("createdAt") or "")
+            for k in below
+            if k != reviewer and str(agents[k].get("createdAt") or "") < str(me.get("createdAt") or "")
         ]
         require(
             vendor(reviewer) and any(vendor(k) and vendor(k) != vendor(reviewer) for k in others),
@@ -246,6 +273,7 @@ class Agent:
         except RuntimeError as exc:
             snap, place = None, {"error": str(exc)}
         quiet = self.paseo.quiet()
+        agents = {} if quiet else self.paseo._agents()
         runs = {}
         for key, r in self.s["runs"].items():
             row = {k: r[k] for k in ("issue", "turn", "phase", "pr", "sent", "branch", "base", "agent")}
@@ -253,6 +281,9 @@ class Agent:
                 found = self.paseo.find(r)
                 row["lost"] = found != [r["agent"]]
                 row["errored"] = not row["lost"] and quiet and self.paseo.errored(r)
+            elif not quiet and r["phase"] in ("reported", "idle"):
+                mine = [r["agent"], *sorted(self._below(agents, r["agent"]))]
+                row["open"] = [k for k in mine if k in agents and open_work(agents[k])]
             runs[key] = row
             self._baseline(r, snap, place, quiet)
         pv = None

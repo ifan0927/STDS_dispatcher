@@ -345,6 +345,38 @@ class Host(unittest.TestCase):
                 with self.assertRaises(ValueError, msg=bad):
                     a._reviewed(r, bad)
 
+    def test_a_report_waits_for_every_session_below(self):
+        self.start()
+        with self.agent() as a:
+            r = a.s["runs"][self.key]
+
+            def session(parent, status="idle", **extra):
+                return {
+                    "status": status,
+                    "labels": {"paseo.parent-agent-id": parent} if parent else {},
+                    **extra,
+                }
+
+            me = r["agent"]
+            shell = {"backgroundWork": {"count": 1}, "waitingOn": 1}
+            for name, rows in {
+                "running": {"w": session(me, "running")},
+                "shell": {"w": session(me, **shell)},
+                "waits": {"w": session(me, waitingOn=1)},
+                "nested": {"x": session(me), "w": session("x", **shell)},
+            }.items():
+                with self.subTest(name):
+                    a.paseo._agents = Mock(return_value={me: session(None, "running"), **rows})
+                    with self.assertRaisesRegex(ValueError, r"not finished: w \("):
+                        a._workers_done(r)
+            # Its own turn is still running, and the sessions of others are not its business.
+            others = {"done": session(me, "closed"), "other": session("else", "running", **shell)}
+            a.paseo._agents = Mock(return_value={me: session(None, "running"), **others})
+            a._workers_done(r)
+            # A call for help is never refused.
+            a.paseo._agents = Mock(return_value={me: session(None, "running"), "w": session(me, **shell)})
+            a.report(self.key, "fail", reason="x")
+
     def test_r06_the_first_baseline_is_not_replaced(self):
         self.start()
         self.idle()

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
+import flowsim
 from flow import agent, ctl, hub, mail, spec
 from flow.ctl import show
 from flow.hub import Facts
@@ -248,6 +249,65 @@ class Use(Steps):
         self.assertIn(f"`{ticket}`", text)
         self.decide(99, ticket, release=keys)
         self.s.until(lambda: self.w.read()["issues"]["900"]["state"] == "closed")
+
+    # Something a worker left open
+
+    def leave_open(self, on, name="imp"):
+        with self.w.open() as w:
+            key = [k for k in w["sessions"] if k.startswith(name)][-1]
+            w["sessions"][key]["open"] = int(on)
+        return key
+
+    def hours(self, n):
+        until = flowsim.clock() + n * 3600
+        while flowsim.clock() < until:
+            self.s.step()
+
+    def test_a_report_is_refused_while_a_worker_left_something_open(self):
+        self.issue(98)
+        self.issue(99, "Resume-after: #98 merged", title="原型走查：頁面")
+        self.issue(100)
+        self.batch(99)
+        self.go()
+        r = self.running(99)
+        pr, _ = self.commit(r)
+        worker = self.leave_open(True)
+        with self.s.agent() as a, self.assertRaises(ValueError) as e:
+            a.report(r["id"], "checkpoint", pr=pr, gate="prototype", findings=[])
+        self.assertIn(worker, str(e.exception))
+        self.assertIn("1 background process", str(e.exception))
+        self.leave_open(False)
+        with self.s.agent() as a:
+            a.report(r["id"], "checkpoint", pr=pr, gate="prototype", findings=[])
+        self.stop(99)
+        self.s.until(lambda: self.turns("需要原型走查"))
+
+    def test_something_left_open_after_the_report_is_mailed_once(self):
+        self.issue(98)
+        self.issue(99, "Resume-after: #98 merged", title="原型走查：頁面")
+        self.batch(99)
+        self.go()
+        self.checkpoint(99, "prototype")
+        worker = self.leave_open(True)
+        since = flowsim.clock()
+        self.s.until(lambda: self.mails("還有工作沒結束"), 200)
+        self.assertGreaterEqual(flowsim.clock() - since, 540)
+        self.assertLess(flowsim.clock() - since, 900)
+        self.hours(0.1)
+        (m,) = self.mails("還有工作沒結束")
+        self.assertIn(worker, m["text"])
+        self.assertFalse(self.log("preview 99"))
+        self.leave_open(False)
+        self.s.until(lambda: self.turns("需要原型走查"))
+        self.assertEqual(len(self.mails("還有工作沒結束")), 1)
+
+    def test_long_work_is_not_mistaken_for_something_left_open(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        self.hours(0.3)
+        self.assertFalse(self.mails())
 
     # An answer about delivered work says whether the pull request has to change
 

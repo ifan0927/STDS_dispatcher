@@ -23,6 +23,7 @@ PREVIEW_YIELD = 1800
 STUCK = 2400
 FAULTS = 5
 CALL_LIMIT = 300
+BUSY = 600
 OFFLINE = 600
 PRIORITY = {
     "missing": 1,
@@ -83,7 +84,7 @@ def new_item(n, batch, order, digest):
         "resume": None, "used": [], "repairs": {}, "last_repair": None,
         "since": 0, "missing_since": None, "merged_since": None, "respec": False, "assigned": None,
         "trusted_at": 0, "settle": None, "redo": False, "need": None, "handled": [], "carry": [], "sheets": None,
-        "shown": False, "no_preview": None, "balked": 0, "revised": None,
+        "shown": False, "no_preview": None, "balked": 0, "busy_since": None, "revised": None,
     }  # fmt: skip
 
 
@@ -1157,6 +1158,7 @@ class Engine:
                 rule="lost",
             )
             return
+        self.lingering(item, run, agent)
         if not agent["quiet"] or not still:
             return
         place = agent["checkout"]
@@ -1208,6 +1210,30 @@ class Engine:
                 self.queue(item, "errored" if run.get("errored") else "missing")
                 if not self.waits(item) and not self.free(but=n):
                     await self.launch(item)
+
+    def lingering(self, item, run, agent):
+        """The work was handed in, but something on the implementation host does not end. Nobody else would
+        notice: every look succeeds, and the checkout just stays taken."""
+        if agent["quiet"] or run["phase"] not in ("reported", "idle") or item["phase"] == "running":
+            item["busy_since"] = None
+            return
+        item["busy_since"] = item["busy_since"] or self.now
+        if self.now - item["busy_since"] < BUSY:
+            return
+        n, left = item["n"], run.get("open")
+        who = (
+            "還沒結束的 agent：" + "、".join(f"`{x}`" for x in left)
+            if left
+            else f"不是 #{n} 開的 agent，可能是你自己在 STDS 工作目錄開的。"
+        )
+        self.notice(
+            f"busy-{item['run']}-{item['turn']}", n, f"#{n} 已回報，但實作機還有工作沒結束",
+            ["已超過 10 分鐘。工作目錄還不能交還，所以不會開預覽，也不會派下一張。系統不會自動關掉任何東西。", who],
+            steps=["在 Paseo 打開這個 agent，看它還留著什麼。",
+                   "還在做事就不用處理，做完會自動繼續。",
+                   "只是忘了關，就請它結束自己開的終端機或程序，不要封存它。一分鐘內會自動接上。"],
+        )  # fmt: skip
+        self.need(item, "busy")
 
     async def reconcile(self, item, run, clock):
         """A call without an answer. Read first: take over what happened, withdraw what did not.

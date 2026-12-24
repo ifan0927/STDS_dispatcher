@@ -296,7 +296,8 @@ class SimPaseo:
     def _agents(self):
         return {
             k: {"labels": s["labels"], "status": "running" if s["busy"] else "idle",
-                "provider": s.get("provider", "claude/x"), "createdAt": s.get("created", "0")}
+                "provider": s.get("provider", "claude/x"), "createdAt": s.get("created", "0"),
+                "backgroundWork": {"count": s.get("open", 0)}, "waitingOn": s.get("open", 0)}
             for k, s in self.world.read()["sessions"].items()
         }  # fmt: skip
 
@@ -308,7 +309,7 @@ class SimPaseo:
         ]
 
     def quiet(self, run=None):
-        return not any(s["busy"] for s in self.world.read()["sessions"].values())
+        return not any(s["busy"] or s.get("open") for s in self.world.read()["sessions"].values())
 
     def errored(self, run):
         return bool(self.world.read()["sessions"][run["agent"]].get("error"))
