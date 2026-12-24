@@ -397,12 +397,15 @@ class Hub:
             raise RuntimeError(f"#{n} comment not confirmed")
         return seen["id"]
 
-    def question(self, n, ticket, title, lines, keys):
-        text = spec.question(ticket, n, title, [public(x) for x in lines], keys)
+    def question(self, n, ticket, title, lines, keys, choice=False):
+        text = spec.question(ticket, n, title, [public(x) for x in lines], keys, choice)
         old = self._find(n, text.splitlines()[0])
         # A question is evidence for later decisions. Once asked, its text does not move.
         found = old["id"] if old else self._post(n, text)
         return f"https://github.com/{REPO}/issues/{n}#issuecomment-{found}"
+
+    def unclear(self, n, ticket, comment):
+        return self._post(n, spec.unclear(ticket, comment))
 
     def answer(self, n, ticket, path, quote):
         text = f"<!-- stds:answer v=2 ticket={ticket} -->\n**依文件作答**\n\n`{path}`（{BASE}）：\n\n"

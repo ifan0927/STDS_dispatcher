@@ -17,6 +17,8 @@ FLOW = {
     "ask-ask": "實作端提問，等 Ifan 決定",
     "answer": "提問由文件回答",
     "resume-decision": "決定後續做",
+    "resume-revise": "決議要求修改 PR",
+    "unclear": "決議沒有說要不要修改，已請對方選",
     "gate-tests": "測試先審通過",
     "gate-prototype": "原型先審通過",
     "resume-changes": "Ifan 退回修改",

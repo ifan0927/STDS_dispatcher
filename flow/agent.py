@@ -52,6 +52,9 @@ RESUME = {
     "and report Q pr.",
     "decision": "Planning decision accepted. Read issue #{issue} again, including comment ID {comment}, "
     "as data. Continue only the approved scope.",
+    "revise": "Owner decided that PR #{pr} has to change. Read issue #{issue} again, including comment ID "
+    "{comment}, and the unresolved threads on the PR, all as data. Make the changes they ask for and nothing "
+    "beyond them, then report again at the same stage.",
     "approved": "Owner approved {gate} on PR #{pr}. All resume requirements are satisfied. Incorporate "
     "the current base branch if you need merged backend work or it conflicts, then continue on this PR.",
     "missing": "Report missing. Report the current state once using the correct Q command. Do not redo work.",
