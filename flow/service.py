@@ -4,7 +4,6 @@ Restate owns ordering, retries, waiting and recovery. rules.Engine owns the deci
 """
 
 import asyncio
-import contextlib
 import json
 import logging
 import os
@@ -26,7 +25,6 @@ from restate import (
 
 from flow import impact, rules, spec
 from flow.hub import App, Hub, rouser, smtp, ssh
-from target import REPO
 
 log = logging.getLogger("stds-flow")
 KEY = "STDS"
@@ -191,6 +189,7 @@ async def tick(ctx: ObjectContext, number: int) -> None:
     try:
         facts = await step(ctx, "facts", lambda: env.hub.facts(view, now))
         facts["preview_url"] = env.preview_url
+        facts["wakes"] = bool(env.rouse)
         engine = rules.Engine(p, items, facts, fx)
         await engine.tick()
         p["tick_error"] = None
@@ -248,14 +247,13 @@ async def notice(ctx: ObjectContext, m: dict) -> None:
 
 @project.handler()
 async def rouse(ctx: ObjectContext, m: dict) -> None:
-    """Best effort. The mail went out already, so a planner that does not wake up loses nothing."""
-    with contextlib.suppress(rules.StepFailed):
-        await step(
-            ctx,
-            "rouse",
-            lambda: env.rouse(f"{m['subject']}\nhttps://github.com/{REPO}/issues/{m['n']}"),
-            attempts=2,
-        )
+    """Best effort. The mail went out already. A failure is shown until the matter is settled."""
+    try:
+        await step(ctx, "rouse", lambda: env.rouse(m["text"]), attempts=2)
+    except rules.StepFailed as exc:
+        p = {**rules.project(), **(await ctx.get("project", type_hint=dict) or {})}
+        p["unroused"][m["key"]] = {"n": m["n"], "error": str(exc)[:300]}
+        ctx.set("project", p)
 
 
 @project.handler()
@@ -323,6 +321,7 @@ async def status(ctx: ObjectSharedContext) -> dict:
         "preview_request",
         "tickets",
         "faults",
+        "unroused",
         "last_tick",
         "tick_error",
     )

@@ -63,6 +63,7 @@ def show(s, everything=False):
     if old and not everything:
         lines.append(f"已結束 {len({i['batch'] for i in old})} 批、{len(old)} 張，用 --all 查看")
     lines += [f"重試中：{k}　{v.get('error')}（{v['count']} 次）" for k, v in s["faults"].items()]
+    lines += [f"叫醒 Claude 失敗：{k}　{v['error']}" for k, v in s.get("unroused", {}).items()]
     if s["tick_error"]:
         lines.append("上一輪失敗：" + s["tick_error"])
     if s["recovering"]:

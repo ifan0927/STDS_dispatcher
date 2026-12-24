@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import flowsim
-from flow import agent, ctl, hub, mail, spec
+from flow import agent, ctl, hub, mail, rules, spec
 from flow.ctl import show
 from flow.hub import Facts
 from flowcase import HARD, TWO
@@ -175,6 +175,102 @@ class Use(Steps):
         self.assertIn("/issues/99", line)
         self.assertNotIn("internal-detail", line)
         self.assertTrue(self.mails("internal-detail"))
+        ticket, _ = self.ticket(99)
+        for part in ("event: ask\n", "batch: #900\n", "issue: #99\n", f"ticket: {ticket}\n"):
+            self.assertIn(part, line)
+
+    def board_text(self):
+        return "".join(self.board())
+
+    def test_something_left_open_starts_the_planner_once(self):
+        self.issue(98)
+        self.issue(99, "Resume-after: #98 merged", title="原型走查：頁面")
+        self.batch(99)
+        self.go()
+        pr = self.checkpoint(99, "prototype")
+        worker = self.leave_open(True)
+        since = flowsim.clock()
+        self.s.until(lambda: self.log("rouse"), 200)
+        self.assertGreaterEqual(flowsim.clock() - since, 540)
+        self.hours(0.1)
+        (line,) = self.log("rouse")
+        self.assertIn(f"event: busy\nbatch: #900\nissue: #99\npr: #{pr}\n", line)
+        self.assertNotIn(worker, line)
+        self.assertTrue(self.mails("Claude 會收到通知並追查"))
+
+    def test_an_unreachable_host_starts_the_planner(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        with self.w.open() as w:
+            w["down"] = ["ssh", "rouse"]
+        self.s.until(lambda: "叫醒 Claude 失敗：連不到實作機" in self.board_text(), 200)
+        with self.w.open() as w:
+            w["down"] = []
+        self.s.until(lambda: "叫醒 Claude 失敗" not in self.board_text())
+
+    def test_a_step_that_keeps_failing_starts_the_planner(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        with patch.object(rules.Engine, "reports", side_effect=rules.StepFailed("secret-detail")):
+            self.s.until(lambda: self.log("rouse"), 60)
+        (line,) = self.log("rouse")
+        self.assertIn("event: fault\nsubject: reports 連續失敗\n", line)
+        self.assertNotIn("secret-detail", line)
+        self.assertNotIn("None", line)
+
+    def test_normal_work_and_reviews_do_not_start_the_planner(self):
+        self.issue(99, level=HARD)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        self.hours(0.3)
+        pr = self.checkpoint(99, "tests")
+        self.s.until(lambda: self.turns("需要測試先審"))
+        self.review(pr, "COMMENTED", "/tests-ok")
+        self.deliver(99)
+        self.green(pr)
+        self.s.until(lambda: self.turns("需要最終審查與合併"))
+        self.hours(0.3)
+        self.assertEqual(len(self.turns()), 2)
+        self.assertFalse(self.log("rouse"))
+
+    def test_a_failed_start_shows_until_the_question_is_answered(self):
+        with self.w.open() as w:
+            w["down"] = ["rouse"]
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        r = self.running(99)
+        with self.s.agent() as a:
+            a.report(r["id"], "fail", reason="x")
+        self.stop(99)
+        self.s.until(lambda: "叫醒 Claude 失敗：#99 提問" in self.board_text())
+        self.assertIn("429", show(self.status()))
+        (m,) = self.mails("需要你決定")
+        self.assertIn("不用貼這封信", m["text"])
+        self.decide(99, self.ticket(99)[0])
+        self.s.until(lambda: "叫醒 Claude 失敗" not in self.board_text())
+        self.assertNotIn("叫醒 Claude 失敗", show(self.status()))
+
+    def test_without_the_api_the_mail_still_asks_to_be_pasted(self):
+        self.s.env.rouse = None
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        r = self.running(99)
+        with self.s.agent() as a:
+            a.report(r["id"], "fail", reason="x")
+        self.stop(99)
+        self.s.until(lambda: self.mails("需要你決定"))
+        self.settle()
+        (m,) = self.mails("需要你決定")
+        self.assertIn("把這封信貼到 Claude 專案討論。", m["text"])
+        self.assertIn("等 Ifan：#99", self.board_text())
+        self.assertNotIn("叫醒", self.board_text())
 
     def ask_about(self, n, other):
         self.both(n, scores=TWO, affected=[{"issue": other, "sections": ["參考"], "reason": "x"}])

@@ -27,7 +27,7 @@ to = "owner@example.com"
 #   sudo tailscale serve --bg --https=4200 http://localhost:4200
 url = "https://host.tailnet.ts.net:4200"
 
-# Optional. Starts a Claude scheduled task (API trigger) whenever a decision is needed.
+# Optional. Starts a Claude scheduled task (API trigger) when a decision is needed or work is stuck.
 # The token goes into secrets/wake-token. Without this section only the mail is sent.
 # [wake]
 # url = "https://api.anthropic.com/v1/claude_code/routines/trig_.../fire"
