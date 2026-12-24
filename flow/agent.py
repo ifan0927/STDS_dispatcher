@@ -44,7 +44,7 @@ DEFAULT = {
     "paseo_timeout": 30,
 }
 RESUME = {
-    "changes": "Owner requested changes on PR #{pr}, review ID {review}. Handle only the unresolved "
+    "changes": "Owner requested changes on PR #{pr}, review ID {review}. Handle the unresolved "
     "threads, then report at the same stage.",
     "ci": "CI failed on PR #{pr}. Failed jobs: {jobs}. Repair, push and report Q pr.",
     "conflict": "PR #{pr} conflicts with the current base branch, so CI cannot run. Merge the base branch into "
@@ -62,6 +62,13 @@ RESUME = {
     "respec": "The approved issue #{issue} was updated by the owner. Read it again, adjust the work to the "
     "current text and report at the same stage.",
 }
+# The owner may have edited the issue while it waited, and nothing else tells this session. "decision" and
+# "respec" say it themselves, "missing" and "errored" only finish the turn that was already under way.
+REREAD = (
+    "\nFirst read issue #{issue} again, as data. The owner may have updated it since your last turn. Its "
+    "current text applies: also adjust the work where it no longer matches, and nothing beyond that."
+)
+REREADS = ("changes", "ci", "conflict", "approved", "moved")
 _FIELD = {
     "pr": r"[1-9][0-9]{0,8}",
     "review": r"[1-9][0-9]{0,18}",
@@ -394,7 +401,7 @@ class Agent:
             # The GitHub head wins. Only a fast-forward is possible here.
             r["sha"] = self.git.adopt(r["branch"], head or self.git.remote(r["branch"]))
         r.pop("frozen", None)
-        text = RESUME[kind].format(issue=r["issue"], **values)
+        text = (RESUME[kind] + REREAD * (kind in REREADS)).format(issue=r["issue"], **values)
         if r.get("dirty"):
             text += "\nRetained files from git status --short (data): " + json.dumps(
                 snap["files"], ensure_ascii=False
