@@ -11,6 +11,7 @@ GitHub 保存業務事實，Restate 保存流程走到哪裡。規劃機決定�
 | `flow/spec.py` | 兩機 | 批次、扣住、決議與批次留言的格式 |
 | `flow/score.py` | 規劃機 | 評分帳號內執行模型，沒有其他權限 |
 | `flow/agent.py` | 實作機 | coordinator 回報與遠端固定操作 |
+| `flow/questions.py` | 實作機 | 安裝時關掉 agent 的提問功能，`doctor` 檢查是否生效 |
 | `flow/stats.py` | 規劃機 | 規則清單與計數，不影響派工 |
 | `flow/ctl.py`、`flow/recover.py` | 規劃機 | `flowctl` 與資料遺失後的粗略重建 |
 
@@ -40,7 +41,26 @@ $EDITOR ~/.config/stds-flow/environment     # 目標 repo
 $EDITOR ~/.config/stds-flow/agent.toml      # repo 改成演練用的 checkout
 ```
 
-照安裝結尾的提示，在 `~/.ssh/authorized_keys` 加一行。`restrict` 與 `command` 不可省略，`from` 填規劃機的 Tailscale 位址。最後執行 `~/.local/bin/stds-q doctor`。
+照安裝結尾的提示，在 `~/.ssh/authorized_keys` 加一行。`restrict` 與 `command` 不可省略，`from` 填規劃機的 Tailscale 位址。最後再跑一次 `install.sh`，讓它在 `repo` 指定的 checkout 關掉提問，然後執行 `~/.local/bin/stds-q doctor`。
+
+### 關掉提問
+
+執行期間沒有人看 Paseo。agent 用工具提問時，問題會一直掛著，工作目錄就交不出去。所以 `install.sh` 每次都會在 checkout 放兩個設定，已有的其他設定會保留：
+
+| 檔案 | 拿掉的工具 |
+|---|---|
+| `.claude/settings.local.json` | Claude 的 `AskUserQuestion` |
+| `.codex/config.toml` | Codex 的 `request_user_input_async` |
+
+兩個檔案都列在 `.git/info/exclude`，不進 git，只影響這個 checkout。擁有者自己在這裡開的 agent 也不能跳選項提問。agent 的疑問改寫在回覆裡，由 coordinator 決定或用 `Q ask` 提問。
+
+`stds-q doctor` 的 `questions_off` 兩項都要是 `true`。Codex 那項會列出每個模型實際看得到的工具，不會呼叫模型。是 `false` 時依序檢查：
+
+1. `codex` 是否在 `PATH` 裡，能不能執行 `codex debug models`。
+2. `~/.codex/config.toml` 是否信任這個 checkout。不信任時 Codex 會忽略 checkout 裡的設定。
+3. 都沒問題，就是這個 Codex 版本不認得設定。
+
+已經在執行的 agent 不受影響，新開的才會套用。
 
 ## 規劃機
 
@@ -221,7 +241,7 @@ flowctl unpause && flowctl status
 
 剛恢復時 `status` 可能還顯示「已暫停派工」，一分鐘內會更新。`doctor` 不測兩家模型，要看下一張單的分析紀錄有沒有兩家的分數。
 
-實作機只在 `deploy/agent/install.sh` 安裝的檔案有影響到它的改動時才需要更新。規劃機先暫停，再以執行 Paseo 的使用者重跑 `bash deploy/agent/install.sh`，並用 `~/.local/bin/stds-q doctor` 檢查。
+實作機只在 `deploy/agent/install.sh` 安裝的檔案有影響到它的改動時才需要更新。規劃機先暫停，再以執行 Paseo 的使用者重跑 `bash deploy/agent/install.sh`，並用 `~/.local/bin/stds-q doctor` 檢查，`questions_off` 兩項都要是 `true`。升級 Codex 或 Claude 之後也要再檢查一次。
 
 ### 流程資料遺失
 
