@@ -480,6 +480,12 @@ class Runner(unittest.TestCase):
 
 
 class Stats(unittest.TestCase):
+    def test_every_message_that_continues_work_asks_to_read_the_issue_again(self):
+        for kind, text in host.RESUME.items():
+            says = "again" in text and "issue #{issue}" in text
+            self.assertEqual(says or kind in host.REREAD, kind != "missing", kind)
+            self.assertFalse(says and kind in host.REREAD, kind)
+
     def test_every_counted_rule_is_listed_and_every_listed_rule_is_counted(self):
         text = Path(rules.__file__).read_text()
         names = set(re.findall(r'self\.hit\("([\w-]+)"\)', text))

@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, Mock, patch
 from flow import ctl, hub, mail
 from flow.ctl import show
 from flowcase import HARD, TWO
+from target import OWNER
 from test_flow_audit import FINDING, Steps
 
 
@@ -197,6 +198,25 @@ class Use(Steps):
         self.assertIn(f"`{ticket}`", text)
         self.decide(99, ticket, release=keys)
         self.s.until(lambda: self.w.read()["issues"]["900"]["state"] == "closed")
+
+    # Resuming
+
+    def test_work_resumed_after_a_checkpoint_reads_the_edited_issue_again(self):
+        self.issue(99, level=HARD)
+        self.batch(99)
+        self.go()
+        pr = self.checkpoint(99, "tests")
+        self.wait(99, "等先審")
+        self.edit(99, lambda body: body + "\n補充一條驗收條件。", OWNER)
+        self.settle()
+        self.review(pr, "CHANGES_REQUESTED", "改")
+        self.s.until(lambda: self.log("resume 99 Owner requested changes"))
+        self.checkpoint(99, "tests")
+        self.wait(99, "等先審")
+        self.review(pr, "COMMENTED", "/tests-ok")
+        self.s.until(lambda: self.log("resume 99 Owner approved tests"))
+        for message in self.log("resume 99"):
+            self.assertIn("read issue #99 again", message)
 
     # The walkthrough
 
