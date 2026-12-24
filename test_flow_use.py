@@ -8,10 +8,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
-from flow import ctl, hub, mail, spec
+from flow import agent, ctl, hub, mail, spec
 from flow.ctl import show
 from flow.hub import Facts
 from flowcase import HARD, TWO
+from target import OWNER
 from test_flow_audit import FINDING, Steps
 
 
@@ -59,6 +60,52 @@ class Use(Steps):
             a.report(r["id"], "pr", pr=pr, findings=[], reviewer=reviewer)
         self.stop(99)
         self.s.until(lambda: self.mails("合併衝突解不開"))
+
+    # An issue the owner edited while it waited
+
+    def reread(self, text):
+        self.s.until(lambda: self.log("resume 99 " + text))
+        self.assertIn("read issue #99 again", self.log("resume 99 " + text)[-1])
+
+    def update(self):
+        self.edit(99, lambda b: b.replace("可用", "可用且可停用"), OWNER)
+
+    def test_an_approved_checkpoint_says_to_read_the_issue_again(self):
+        self.issue(99, level=HARD)
+        self.batch(99)
+        self.go()
+        pr = self.checkpoint(99, "tests")
+        self.s.until(lambda: self.turns("需要測試先審"))
+        self.update()
+        self.settle()
+        self.review(pr, "COMMENTED", "/tests-ok")
+        self.reread("Owner approved tests")
+
+    def test_requested_changes_say_to_read_the_issue_again(self):
+        self.issue(99, level=HARD)
+        self.batch(99)
+        self.go()
+        pr = self.checkpoint(99, "tests")
+        self.s.until(lambda: self.turns("需要測試先審"))
+        self.update()
+        self.settle()
+        self.review(pr, "CHANGES_REQUESTED", "改一下")
+        self.reread("Owner requested changes")
+
+    def test_a_final_review_with_an_edited_issue_says_to_read_it_again(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        pr = self.deliver(99)
+        self.green(pr)
+        self.wait(99, "等 Ifan")
+        self.update()
+        self.review(pr, "CHANGES_REQUESTED", "改一下")
+        self.reread("Owner requested changes")
+
+    def test_a_missing_report_does_not_ask_for_more_work(self):
+        self.assertFalse({"missing", "errored"} & set(agent.REREADS))
+        self.assertLessEqual(set(agent.REREADS), set(agent.RESUME))
 
     # Whose turn it is
 
