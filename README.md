@@ -6,6 +6,10 @@ It polls GitHub once a minute, picks the next eligible issue, creates a branch, 
 
 Built for [ifan0927/STDS](https://github.com/ifan0927/STDS). The CI job names are constants in the code, and `target.py` sets the repository and accounts, so treat this as a reference implementation rather than a drop-in tool.
 
+> **In use: the 2.1 flow.** STDS now runs on `flow/`, a [Restate](https://restate.dev) state machine on a planning host that decides what runs next, while the implementation host only executes fixed operations. See [Install and operate](docs/flow.zh-TW.md) (Traditional Chinese).
+>
+> The sections from here to Commands describe the previous dispatcher, `Q`. It is kept for reference. Never let both dispatch at the same time.
+
 ## How it works
 
 ```mermaid
@@ -39,7 +43,7 @@ These checks prevent workflow mistakes. They are not a sandbox: agents and the d
 
 ## Requirements
 
-Linux with systemd user services, Python 3.12+, Git, GitHub CLI, Paseo 0.21.6, and a dedicated machine account signed in to `gh`. The current dispatcher uses no third-party Python packages.
+Linux with systemd user services, Python 3.12+, Git, GitHub CLI, Paseo 0.21.6, and a dedicated machine account signed in to `gh`. The previous dispatcher uses no third-party Python packages.
 
 ## Install
 
@@ -79,12 +83,9 @@ python3 -B -m unittest -q
 
 Install `requirements-flow.txt` first. The scenarios in `test_flow_restate.py` need `restate-server` 1.8.2 (`RESTATE_SERVER`) and are skipped without it. The suite runs offline. Git tests use real temporary repositories; GitHub, Paseo and systemd are replaced with test doubles.
 
-## Next version
-
-`flow/` holds the 2.1 flow: a [Restate](https://restate.dev) state machine on a planning host decides what runs next, and the implementation host only executes fixed operations. It is installed separately and stays paused until the switch. See [Install and operate](docs/flow.zh-TW.md) (Traditional Chinese).
-
 ## More
 
-- [Operations guide](docs/operations.zh-TW.md) (Traditional Chinese)
+- [Install and operate the 2.1 flow](docs/flow.zh-TW.md) (Traditional Chinese)
+- [Operations guide for the previous dispatcher](docs/operations.zh-TW.md) (Traditional Chinese)
 - [Verification notes and known limits](VERIFICATION.md) (Traditional Chinese)
 - [Coordinator rules](https://github.com/ifan0927/STDS/blob/dev/docs/agents/coordinator.md)

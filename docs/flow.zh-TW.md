@@ -1,6 +1,6 @@
 # 派工流程 2.1：安裝與操作
 
-GitHub 保存業務事實，Restate 保存流程走到哪裡。規劃機決定下一步，實作機只執行固定操作並回報。舊版 `Q` 在切換前保持原樣，兩者不可同時派工。
+GitHub 保存業務事實，Restate 保存流程走到哪裡。規劃機決定下一步，實作機只執行固定操作並回報。正式的 STDS 已改用這一版。舊版 `Q` 的程式還留在 repo，兩者不可同時派工。
 
 | 程式 | 位置 | 用途 |
 |---|---|---|
@@ -51,7 +51,7 @@ $EDITOR ~/.config/stds-flow/agent.toml      # repo 改成演練用的 checkout
 3. **SSH**：公鑰由安裝程式印出。第一次連線請用另一個管道核對實作機的 host key，再寫入 `/var/lib/stds-ctl/.ssh/known_hosts`。程式不接受未知的 host key。
 4. **評分帳號**：分別執行 `sudo -u score-c -i /opt/stds-flow/models/bin/claude` 與 `sudo -u score-x -i /opt/stds-flow/models/bin/codex login` 登入。模型可在 `/etc/stds-score/claude.env`、`codex.env` 以 `SCORE_MODEL=` 指定。
 5. **舊系統**：把 `stds_old` 唯讀放到 `/srv/stds_old`，只給 `score-c` 讀取。沒有就刪掉 `control.toml` 的 `legacy`。結果只出現在信件，不進 GitHub，也不影響分數。
-6. **備份**：`/etc/stds-flow/backup.env` 填 `BACKUP_RECIPIENT`（age 公鑰）與 `BACKUP_REMOTE`（rclone 目標），再啟用 `stds-flow-backup.timer`。解密金鑰不要放在這台主機。
+6. **備份**：選用，目前沒有啟用。流程資料遺失時從 GitHub 重建，不靠這份備份。要用時，在 `/etc/stds-flow/backup.env` 填 `BACKUP_RECIPIENT`（age 公鑰）與 `BACKUP_REMOTE`（rclone 目標），再執行 `sudo systemctl enable --now stds-flow-backup.timer`。沒填設定就啟用，每晚都會失敗並寄警告信。解密金鑰不要放在這台主機。
 7. 所有密鑰檔案設為 `0600`，擁有者 `stds-ctl`。密鑰與密碼都不要貼到對話或 issue。
 
 ```bash
@@ -59,7 +59,7 @@ sudo systemctl restart stds-flow
 sudo flowctl register     # 只註冊，不會開始輪詢
 sudo flowctl wake         # 開始輪詢，仍是暫停狀態
 sudo flowctl doctor
-sudo systemctl enable --now stds-flow-watch.timer stds-flow-backup.timer
+sudo systemctl enable --now stds-flow-watch.timer
 ```
 
 ### 權限測試
@@ -86,6 +86,8 @@ for v in claude codex; do sudo -u stds-ctl python3 -c 'import socket,sys; s=sock
 
 批次執行中，只做審查、合併、回答提問。改工作單、改 PR 說明、關閉或重開，只在系統提問時（先改單，再回覆決議），或先執行 `sudo flowctl pause` 之後才做。流程以此為前提，不保證正確處理執行中途的臨時改單。
 
+等先審時改了工作單，續做的訊息目前不會提醒實作者重讀。需要照新內容做時，用 Request changes 退回，並在行內留言寫明「請重讀工作單」。
+
 | 指令 | 用途 |
 |---|---|
 | `sudo flowctl status` | 進行中的批次、目前原因、停派原因。`--all` 含已結束的批次 |
@@ -100,7 +102,7 @@ for v in claude codex; do sudo -u stds-ctl python3 -c 'import socket,sys; s=sock
 
 **一張單一次只找 Ifan 一件事**：同一張單有提問還沒回答時，不寄審查信、不掛 reviewer、不開預覽，PR 維持草稿。回答後才輪到審查。想先看畫面再回答，用 `flowctl preview <單號>`。
 
-**原型走查**：自動開預覽，開好才寄信，Ifan 回覆後自動關閉。有未開工的單在等這個原型時，排在已開工的單之後、新單之前。沒有單在等時，沒有其他單可做才開。預覽占用工作目錄，半小時內沒有回覆就先讓一張新單做，做完再重開。預覽開不起來時仍會通知，改由 PR 查看。
+**原型走查**：自動開預覽，開好才寄信，Ifan 回覆後自動關閉。有未開工的單在等這個原型時，排在已開工的單之後、新單之前。沒有單在等時，沒有其他單可做才開。預覽占用工作目錄，半小時內沒有回覆就先讓一張新單做，做完再重開，每次重開都可能再等半小時。預覽開不起來時仍會通知，改由 PR 查看。
 
 **合併衝突**：PR 和主分支衝突時，自動請原實作者合併主分支並解決。同一個 commit 處理過仍有衝突才會詢問。
 
@@ -188,7 +190,29 @@ threshold = 4
 - **信件「派工流程沒有進展」**：超過五分鐘沒有任何一輪成功。看 `journalctl -u stds-flow` 與 `flowctl status`。
 - **「是否已送達實作端無法確定」**：先到實作機用 `stds-q status` 與 Paseo 確認現場。系統不會重送。
 - **「工作目錄無法交還」**：有未提交或未推送的內容。處理後下一輪自動繼續。
-- **升級**：先 `flowctl pause`，重跑安裝程式，`systemctl restart stds-flow`，再執行 `flowctl register`，最後 `flowctl unpause`。
+
+### 升級
+
+只在沒有進行中的批次時更新，先確認批次單都已關閉。
+
+規劃機以 root 在原始碼目錄執行。`git status --short` 有任何輸出就先停下來：
+
+```bash
+git status --short
+git fetch origin && git checkout --detach origin/main
+flowctl pause
+bash deploy/planner/install.sh && systemctl restart stds-flow && sleep 5 && flowctl register && flowctl doctor
+```
+
+`doctor` 每一行都是「正常」才恢復，有任何「失敗」就維持暫停：
+
+```bash
+flowctl unpause && flowctl status
+```
+
+剛恢復時 `status` 可能還顯示「已暫停派工」，一分鐘內會更新。`doctor` 不測兩家模型，要看下一張單的分析紀錄有沒有兩家的分數。
+
+實作機只在 `deploy/agent/install.sh` 安裝的檔案有影響到它的改動時才需要更新。規劃機先暫停，再以執行 Paseo 的使用者重跑 `bash deploy/agent/install.sh`，並用 `~/.local/bin/stds-q doctor` 檢查。
 
 ### 流程資料遺失
 
@@ -204,6 +228,10 @@ sudo flowctl rebuild      # 中斷可以重跑，不會重複提問
 ```
 
 重建採用與平常相同的合併證據和編輯紀錄。所有進行中的工作會變成問題等擁有者確認，未解除的扣住會保留，沒有任何工作會自動續做。已合併或已移出批次的單，要另外核對它的扣住與最後一次回報。確認後才執行 `flowctl unpause`。
+
+### 整台規劃機從備份還原
+
+用主機商的整機備份還原後，派工服務會隨開機自動啟動，從備份當時的舊狀態接著跑。開機後馬上執行上面「流程資料遺失」的步驟，第一行就會停掉服務。重建並逐項核對前不要 `unpause`。
 
 ### 查看備份
 

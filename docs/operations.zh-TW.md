@@ -1,4 +1,6 @@
-# 安裝與操作
+# 舊版 Q：安裝與操作
+
+> 這是舊版的說明，只供查閱。正式的 STDS 已改用流程 2.1，請看[派工流程 2.1](flow.zh-TW.md)。兩版不可同時派工，不要照這份文件啟用舊版。
 
 這個套件安裝在執行 agent 的主機，使用 Python 3.12 標準函式庫、Git、GitHub CLI、Paseo 與 systemd。每分鐘讀一次 GitHub，從已核准的單中選一張，啟動或續接 coordinator。所有工作共用同一份 checkout。
 
