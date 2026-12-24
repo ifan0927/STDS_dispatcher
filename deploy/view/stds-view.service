@@ -1,0 +1,11 @@
+[Unit]
+Description=STDS as the owner wants to see it (stds-view)
+
+[Service]
+ExecStart=%h/.local/bin/stds-view serve
+Restart=on-failure
+RestartSec=10
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target

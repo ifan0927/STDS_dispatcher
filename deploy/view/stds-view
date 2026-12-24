@@ -1,0 +1,120 @@
+#!/bin/bash
+# A place for the owner to look at STDS. Not part of the flow: the flow never reads or starts it.
+#   stds-view          the latest dev
+#   stds-view 197      pull request 197, merged into the latest dev
+#   stds-view status   what is shown now
+# It has its own clone, database server and port, so it never touches the worker's checkout.
+set -euo pipefail
+umask 077
+export PATH="$HOME/.local/bin:$PATH"
+src="$HOME/stds-view"
+cfg="$HOME/.config/stds-view/environment"   # the application's settings
+run="$HOME/.local/state/stds-view"
+port=4300 dbport=55433 db=stds-view-db need_mb=2000
+say() { echo "$*" >&2; }
+told=""
+die() { say "$*"; told=1; exit 1; }
+
+want="${1:-dev}"
+case "$want" in
+  serve) # started by stds-view.service
+    set -a
+    # shellcheck disable=SC1090,SC1091
+    { . "$cfg"; . "$run/current/target"; }
+    # The test login lets anyone in as anyone, so this never offers it.
+    AUTH_TEST_LOGIN=false LISTEN_HOST=127.0.0.1 PORT=$port STATIC_DIR="$run/current/web/browser"
+    set +a
+    exec "$run/current/server" ;;
+  status)
+    cat "$run/shown" 2>/dev/null || echo "還沒有顯示過任何版本"
+    curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$port/readyz" 2>/dev/null || die "服務沒有回應。看紀錄：journalctl --user -u stds-view -n 50"
+    exit 0 ;;
+  dev) ;;
+  *) [[ "$want" =~ ^[1-9][0-9]*$ ]] || die "用法：stds-view [PR 編號 | status]，不給編號就是 dev" ;;
+esac
+
+mkdir -p "$run"
+exec 9>"$run/lock"
+flock -n 9 || die "另一次切換還在進行，稍後再試"
+free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
+(( free >= need_mb )) || die "主機可用記憶體只剩 ${free} MB，切換需要 ${need_mb} MB。沒有切換，稍後再試"
+log="$run/build.log"
+: > "$log"
+# Everything up to "stop" leaves the version that is shown now running.
+trap '[[ $? == 0 || -n "$told" ]] || say "切換失敗。紀錄：$log"' EXIT
+tool() { if command -v mise >/dev/null; then nice -n 15 mise exec -- "$@"; else nice -n 15 "$@"; fi 9>&-; }
+
+cd "$src"
+git reset -q --hard
+git fetch -q origin +refs/heads/dev:refs/remotes/origin/dev
+git checkout -q --detach origin/dev
+name="dev"
+if [[ "$want" != dev ]]; then
+  name="PR $want"
+  git fetch -q origin "refs/pull/$want/head" 2>>"$log" || die "找不到 PR $want"
+  head=$(git rev-parse FETCH_HEAD)
+  # The repository is public. Code from somebody's fork must not run here with the login settings.
+  heads=$(git ls-remote --heads origin)
+  grep -q "^$head" <<< "$heads" || die "PR $want 不是這個 repo 的分支，或分支已刪除。沒有切換"
+  if ! git -c user.name=stds-view -c user.email=stds-view@localhost merge -q --no-edit "$head" >> "$log" 2>&1; then
+    git reset -q --hard
+    die "PR $want 和 dev 有衝突。沒有切換"
+  fi
+  name="PR $want（commit ${head:0:7}，已合上最新 dev）"
+fi
+
+say "建置中，原本的畫面繼續可用"
+lock=$(sha256sum frontend/package-lock.json)
+if [[ "$(cat "$run/npm" 2>/dev/null)" != "$lock" ]]; then
+  rm -f "$run/npm"
+  (cd frontend && tool npm ci --no-audit --no-fund) >> "$log" 2>&1
+  echo "$lock" > "$run/npm"
+fi
+rm -rf "$run/next"
+mkdir -p "$run/next"
+(cd frontend && tool npx ng build --output-path "$run/next/web") >> "$log" 2>&1
+(cd backend && tool go build -o "$run/next/server" ./cmd/server) >> "$log" 2>&1
+
+# Not the compose file of STDS: "make dev-down" in the worker's checkout would stop that database.
+if [[ -z "$(docker ps -aq -f "name=^$db\$")" ]]; then
+  docker run -d --name "$db" --restart unless-stopped --memory 512m -p "127.0.0.1:$dbport:5432" \
+    -e POSTGRES_USER=stds -e POSTGRES_PASSWORD=stds -e POSTGRES_DB=view_dev \
+    -v "$db:/var/lib/postgresql" postgres:18 >> "$log" 2>&1
+fi
+docker start "$db" >> "$log"
+ready() { docker exec "$db" pg_isready -q -h 127.0.0.1 -U stds; }
+for _ in $(seq 60); do ready && break; sleep 1; done
+ready || die "資料庫沒有啟動"
+sql() { docker exec "$db" psql -q -v ON_ERROR_STOP=1 -U stds -d postgres -c "$1" >> "$log" 2>&1; }
+
+# A pull request gets a copy of dev's data, so its migrations never reach the data of dev.
+data=view_dev
+if [[ "$want" != dev ]]; then
+  data=view_next
+  sql "DROP DATABASE IF EXISTS view_next WITH (FORCE)"
+  sql "CREATE DATABASE view_next"
+  docker exec "$db" bash -c 'set -o pipefail; pg_dump -U stds view_dev | psql -q -v ON_ERROR_STOP=1 -U stds -d view_next' >> "$log" 2>&1
+fi
+url() { echo "postgres://stds:stds@127.0.0.1:$dbport/$1?sslmode=disable"; }
+# Two merged issues can carry their migration numbers in the other order.
+(cd backend && tool go tool goose -allow-missing -dir migrations postgres "$(url "$data")" up) >> "$log" 2>&1
+
+systemctl --user stop stds-view.service
+if [[ "$want" != dev ]]; then
+  sql "DROP DATABASE IF EXISTS view_pr WITH (FORCE)"
+  sql "ALTER DATABASE view_next RENAME TO view_pr"
+  data=view_pr
+fi
+echo "DATABASE_URL='$(url "$data")'" > "$run/next/target"
+rm -rf "$run/current"
+mv "$run/next" "$run/current"
+echo "$name，切換時間 $(date '+%m/%d %H:%M')" > "$run/shown"
+systemctl --user start stds-view.service
+for _ in $(seq 30); do
+  if curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$port/readyz" 2>/dev/null; then
+    echo "現在顯示：$name"
+    exit 0
+  fi
+  sleep 1
+done
+die "新版本沒有啟動。看紀錄：journalctl --user -u stds-view -n 50。執行 stds-view 可以回到 dev"
