@@ -24,7 +24,7 @@ if __package__ in (None, ""):
 
 import protocol
 from checkout import Checkout
-from flow import spec
+from flow import questions, spec
 from github import GitHub
 from paseo import _PARENT, _STOPPED, Paseo, open_work
 from preview import Preview
@@ -596,6 +596,7 @@ def main(argv):
                 "clean": snap["clean"] and not snap["operation"],
                 "quiet": a.paseo.quiet(),
                 "coordinator_rules": a.git.has_rules(readonly=True),
+                "questions_off": questions.off(c["repo"]),
             }
     raw = _input(args.file)
     with locked(c["state"], blank=blank) as (s, save):

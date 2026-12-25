@@ -11,7 +11,7 @@ repo="${STDS_REPO:-$HOME/STDS}"
 dest="$HOME/.local/share/stds-flow"; cfg="$HOME/.config/stds-flow"; bin="$HOME/.local/bin"
 mkdir -p "$dest/flow" "$cfg" "$bin"
 install -m 600 board.py checkout.py deps.py github.py issues.py paseo.py preview.py protocol.py pulls.py state.py target.py "$dest/"
-install -m 600 flow/__init__.py flow/agent.py flow/spec.py "$dest/flow/"
+install -m 600 flow/__init__.py flow/agent.py flow/questions.py flow/spec.py "$dest/flow/"
 [[ -e "$cfg/environment" ]] || install -m 600 deploy/environment.example "$cfg/environment"
 if [[ ! -e "$cfg/agent.toml" ]]; then
   "$py" - "$cfg/agent.toml" "$repo" <<'PY'
@@ -34,3 +34,5 @@ Installed. Add one line to ~/.ssh/authorized_keys, with the planning host's Tail
 from="100.x.y.z",restrict,command="$bin/stds-remote" ssh-ed25519 AAAA... stds-dispatch
 Then: $bin/stds-q doctor
 MSG
+# Last, so that a checkout that is not there yet does not stop the rest. Run this script again afterwards.
+"$py" -B "$dest/flow/questions.py" "$cfg/agent.toml"

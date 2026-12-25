@@ -104,6 +104,8 @@
 
 已由 Paseo 0.21.6 的原始碼確認：`create_agent` 開出的 session 帶有 `paseo.parent-agent-id`，`ls --json` 列出 `provider/model` 與建立時間。互審因此能檢查上層、廠牌與先後，但查不到它讀過哪些 commit，這部分仍靠 coordinator 規則。
 
+2026-12-24 以真的 Codex 0.180.0、Paseo 0.21.6 和 Claude Agent SDK（模型是本機假伺服器）確認：關掉提問後兩家的工具都會消失，沒有留下待回應的提問。真的模型遇到疑問時會怎麼做，沒有測過。
+
 兩家模型的實際輸出、GitHub App 的讀寫與寄信，已在演練和正式批次中實際使用。
 
 尚未驗證，或沒有留下驗證紀錄：
