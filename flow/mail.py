@@ -13,7 +13,8 @@ TURNS = {
 }
 # Something broke on a machine or in the flow. The rest waits for the owner's answer or is for reading.
 ALARMS = {
-    "offline", "fault", "refused", "stuck", "quota", "unsafe", "busy", "long", "late", "watch", "alert", "back",
+    "offline", "fault", "refused", "stuck", "quota", "unsafe", "busy", "long", "late", "still",
+    "watch", "alert", "back",
 }  # fmt: skip
 # What to do, for mails that have no steps of their own.
 HELP = {
@@ -41,6 +42,11 @@ HELP = {
         "清理後會自動繼續，不用再通知系統。",
     ],
     "late": ["在 Paseo 打開這張單的 agent，請它完成回報。", "回報並分析完成後會自動繼續。"],
+    "still": [
+        "看「停派原因」。寫「已暫停派工」就在規劃機執行 `sudo flowctl unpause`。",
+        "有單在等 CI，就打開它的 PR，看檢查是不是卡住了。",
+        "看不出原因，就把這封信貼到 Claude 專案討論。",
+    ],
     "watch": [
         "在規劃機執行 `sudo flowctl status`，看停在哪裡。",
         "執行 `journalctl -u stds-flow --since '1 hour ago'`，把兩個結果貼到 Claude 專案討論。",
