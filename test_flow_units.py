@@ -1,5 +1,6 @@
 """Formats, impact rules, the implementation host and the model runner without Restate."""
 
+import asyncio
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from unittest.mock import Mock, patch
 
 import flowsim
 from flow import agent as host
-from flow import impact, rules, spec, stats
+from flow import impact, rules, service, spec, stats
 from flow.hub import App, edited_only_by, neutral, public, reply
 from target import APP, BOT, OWNER
 
@@ -509,6 +510,91 @@ class Runner(unittest.TestCase):
                 f"cat >/dev/null; echo '{json.dumps({'structured_output': {'points': points}})}'",
             )
         self.assertEqual([p["file"] for p in got["ok"]["points"]], ["README.md"])
+
+
+class Queue(unittest.IsolatedAsyncioTestCase):
+    """Two analyses at once, against sockets that drop a second connection like systemd does."""
+
+    async def asyncSetUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.paths = {v: f"{folder.name}/{v}.sock" for v in impact.VENDORS}
+        self.stuck, self.dying = set(), set()
+        self.calls = []
+        for vendor, path in self.paths.items():
+            server = await asyncio.start_unix_server(self.scorer(vendor), path)
+            self.addCleanup(server.close)
+
+    def scorer(self, vendor):
+        busy = False
+
+        async def answer(reader, writer):
+            nonlocal busy
+            if busy:
+                return writer.close()
+            busy = True
+            self.calls.append(vendor)
+            await reader.read()
+            await asyncio.sleep(0.6 if vendor in self.stuck else 0.1)
+            if vendor in self.dying:
+                busy = False
+                return writer.close()
+            sheet = {
+                "scores": {a: {"score": 0, "evidence": "diff"} for a in impact.AXES}, "affected": [], "needs": [],
+                "sensitive": [], "paths": [], "unclear": False, "answer": None, "summary": "無差額",
+            }  # fmt: skip
+            writer.write(json.dumps({"ok": sheet}).encode())
+            writer.close()
+            # The answer is out, but systemd counts the connection until the process is gone.
+            await asyncio.sleep(0.05)
+            busy = False
+
+        return answer
+
+    async def analyse(self, n, delay):
+        class Now:
+            async def run_typed(self, name, action, options):
+                return await action()
+
+        await asyncio.sleep(delay)
+        data = {"event": {"key": str(n), "n": n, "type": "pr"}, "commit": "c", "issues": {}, "files": [],
+                "docs": {}, "sensitive_files": []}  # fmt: skip
+        return await service.score(
+            Now(), data["event"], {"data": data, "settings": impact.DEFAULTS, "hard": []}
+        )
+
+    async def test_two_analyses_at_once_both_get_both_scores(self):
+        env = Mock(score=lambda vendor, *a: service.ask_model(self.paths[vendor], *a))
+        with patch.object(service, "env", env):
+            results = await asyncio.gather(self.analyse(99, 0), self.analyse(100, 0.03))
+        self.assertEqual([r["missing"] for r in results], [[], []])
+
+    async def test_a_stuck_model_does_not_hold_up_the_line_for_long(self):
+        self.stuck.add("claude")
+        with patch.object(service, "QUEUE_LIMIT", 0.1):
+            first = asyncio.create_task(service.ask_model(self.paths["claude"], "p", {}))
+            await asyncio.sleep(0.03)
+            late, other = await asyncio.gather(
+                service.ask_model(self.paths["claude"], "p", {}),
+                service.ask_model(self.paths["codex"], "p", {}),
+            )
+            self.assertFalse(first.done())
+        self.assertEqual(late, {"bad": "排隊逾時"})
+        self.assertIn("ok", other)
+        self.assertIn("ok", await first)
+
+    async def test_a_scorer_that_dies_at_work_is_not_started_again(self):
+        self.dying.add("claude")
+        with patch.object(service, "DROPPED", 0.05):
+            answer = await service.ask_model(self.paths["claude"], "p", {})
+        self.assertIn("無法使用", answer["bad"])
+        self.assertEqual(self.calls, ["claude"])
+
+    def test_a_turn_fits_into_the_time_restate_allows(self):
+        reconnecting = sum(service.PAUSES) + len(service.PAUSES) * service.DROPPED
+        self.assertLess(
+            service.QUEUE_LIMIT + reconnecting + service.SCORE_LIMIT, service.SHORT.total_seconds()
+        )
 
 
 class Stats(unittest.TestCase):

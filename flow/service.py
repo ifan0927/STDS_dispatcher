@@ -32,6 +32,11 @@ log = logging.getLogger("stds-flow")
 KEY = "STDS"
 QUIET, BUSY = 60, 2
 SCORE_LIMIT = 300
+# How long one attempt waits for its turn. Together with SCORE_LIMIT it stays below SHORT.
+QUEUE_LIMIT = 290
+# The previous scorer exits a moment after its answer arrives. Until then its socket drops the next one.
+PAUSES = (0.1, 0.5, 2)
+DROPPED = 1
 FACTS_NEED = ("phase", "pr", "passed", "spec", "batch", "branch", "trusted_at")
 REMOTE = {"start", "resume", "ready", "draft", "review", "ack", "forget", "preview_start", "preview_stop"}
 SHORT = timedelta(minutes=10)
@@ -76,14 +81,41 @@ class Env:
         return await ask_model(self.c["score"][vendor], prompt, schema)
 
 
+# One line per scoring service. Its socket takes a single connection and drops any other (MaxConnections=1).
+_lines = {}
+
+
 async def ask_model(socket, prompt, schema):
+    line = _lines.setdefault(socket, asyncio.Lock())
+    try:
+        await asyncio.wait_for(line.acquire(), QUEUE_LIMIT)
+    except TimeoutError:
+        return {"bad": "排隊逾時"}
+    try:
+        for pause in (*PAUSES, None):
+            started = time.monotonic()
+            try:
+                return await _ask(socket, prompt, schema)
+            except ConnectionError as exc:
+                # A later loss is a scorer that died at work. That one counts as an attempt.
+                if pause is None or time.monotonic() - started > DROPPED:
+                    return {"bad": "評分服務無法使用：" + type(exc).__name__}
+            await asyncio.sleep(pause)
+    finally:
+        line.release()
+
+
+async def _ask(socket, prompt, schema):
     async def talk():
         reader, writer = await asyncio.open_unix_connection(socket, limit=2**22)
         try:
             writer.write(json.dumps({"prompt": prompt, "schema": schema}, ensure_ascii=False).encode())
             writer.write_eof()
             await writer.drain()
-            return json.loads(await reader.read(2**21) or b"{}")
+            answer = await reader.read(2**21)
+            if not answer:
+                raise ConnectionResetError
+            return json.loads(answer)
         finally:
             writer.close()
 
@@ -91,6 +123,8 @@ async def ask_model(socket, prompt, schema):
         return await asyncio.wait_for(talk(), SCORE_LIMIT)
     except TimeoutError:
         return {"bad": "逾時"}
+    except ConnectionError:
+        raise
     except (OSError, ValueError) as exc:
         return {"bad": "評分服務無法使用：" + type(exc).__name__}
 
