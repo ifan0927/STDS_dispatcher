@@ -417,13 +417,37 @@ class Use(Steps):
         self.s.until(lambda: self.turns("需要原型走查"))
         self.assertEqual(len(self.mails("還有工作沒結束")), 1)
 
+    def later(self, hours):
+        """Jump instead of taking every look on the way."""
+        self.skip(hours * 3600)
+        self.settle()
+
     def test_long_work_is_not_mistaken_for_something_left_open(self):
         self.issue(99)
         self.batch(99)
         self.go()
         self.running(99)
-        self.hours(0.3)
+        self.later(1.9)
         self.assertFalse(self.mails())
+
+    def test_a_turn_without_a_report_is_mailed_once(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        self.later(5)
+        (m,) = self.mails()
+        self.assertIn("#99 這一輪超過 2 小時還沒回報", m["subject"])
+        # The next turn has its own two hours, and work that was handed in is never overdue.
+        pr = self.deliver(99)
+        self.later(3)
+        self.assertEqual(len(self.mails("還沒回報")), 1)
+        self.red(pr)
+        self.s.until(lambda: self.log("resume 99"))
+        self.later(1.9)
+        self.assertEqual(len(self.mails("還沒回報")), 1)
+        self.later(0.3)
+        self.assertEqual(len(self.mails("還沒回報")), 2)
 
     # An answer about delivered work says whether the pull request has to change
 
