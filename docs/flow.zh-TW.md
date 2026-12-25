@@ -137,6 +137,48 @@ sudo tailscale serve --bg --https=4200 http://localhost:4200
 
 規劃機的 `control.toml` 在 `[preview]` 填它印出的 `.ts.net` 網址。Google 登入不接受 IP 或 HTTP 的 callback，所以要用這個網址，並在實作機目標 repo 的 `.env` 設成 `APP_BASE_URL`。預覽沒開時連不上是正常的。
 
+### 獨立驗證環境
+
+選用。隨時自己開 STDS 的畫面來看，例如最終審查時點一遍接好後端的頁面。它不屬於流程：流程不會讀它、也不會等它，切換時 worker 照常工作。
+
+| 在實作機執行 | 看到的內容 |
+|---|---|
+| `stds-view` | 最新的 dev |
+| `stds-view 197` | PR 197 合上最新 dev 的樣子，草稿也可以 |
+| `stds-view status` | 現在顯示哪個版本 |
+
+- 不會自動更新，要看新的 commit 就再執行一次。建置好才切換，失敗時原本的畫面繼續可用。
+- 切到 PR 時用 dev 資料的複本，PR 的 migration 不會影響 dev 的資料。在 PR 畫面輸入的資料，下次切到任何 PR 就清掉。在 dev 畫面輸入的會保留，只放假資料。
+- 有衝突、可用記憶體不足 2 GB，或不是這個 repo 分支的 PR，會說明原因，不切換。
+- 和原型預覽（4200）同一個主機名稱，瀏覽器會共用登入。換到另一個網址時可能要重新登入。
+
+它用自己的 `~/stds-view`、資料庫容器 `stds-view-db`（55433）和 4300 埠。安裝時會把 `~/STDS/.env` 複製一份，之後各自獨立。
+
+第一次安裝：
+
+1. 在 Google Cloud Console 的 OAuth 用戶端，新增重新導向 URI `https://<實作機>.ts.net:4300/auth/callback`。
+2. 在實作機以執行 Paseo 的使用者執行：
+
+   ```bash
+   bash deploy/view/install.sh https://<實作機>.ts.net:4300
+   ~/.local/bin/stds-view
+   ```
+
+3. 看到「現在顯示：dev」後開放網址，之後開機自動生效：
+
+   ```bash
+   sudo tailscale serve --bg --https=4300 http://localhost:4300
+   ```
+
+移除：
+
+```bash
+systemctl --user disable --now stds-view.service
+docker rm -f stds-view-db && docker volume rm stds-view-db
+rm -rf ~/stds-view ~/.config/stds-view ~/.local/state/stds-view ~/.local/bin/stds-view ~/.config/systemd/user/stds-view.service
+sudo tailscale serve --https=4300 off
+```
+
 ### 叫醒規劃用的 Claude
 
 選用。在 Claude 建立一個排程任務並加上 API 觸發，把網址填入 `control.toml` 的 `[wake]`，token 放 `/etc/stds-flow/secrets/wake-token`。需要決定時會送出單號、標題與工作單連結，不含信件裡的私下內容。送不出去不影響流程，信件照常寄出。
