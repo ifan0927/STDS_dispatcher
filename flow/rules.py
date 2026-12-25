@@ -24,6 +24,7 @@ STUCK = 2400
 FAULTS = 5
 CALL_LIMIT = 300
 BUSY = 600
+LONG = 7200
 OFFLINE = 600
 PRIORITY = {
     "missing": 1,
@@ -1194,6 +1195,7 @@ class Engine:
                 rule="lost",
             )
             return
+        self.overdue(item, run, agent)
         self.lingering(item, run, agent)
         if not agent["quiet"] or not still:
             return
@@ -1246,6 +1248,19 @@ class Engine:
                 self.queue(item, "errored" if run.get("errored") else "missing")
                 if not self.waits(item) and not self.free(but=n):
                     await self.launch(item)
+
+    def overdue(self, item, run, agent):
+        """A turn that never reports looks the same as a long one, so the owner only gets one mail to look."""
+        if item["phase"] != "running" or run["phase"] != "running" or agent["now"] - run["sent"] < LONG:
+            return
+        n = item["n"]
+        self.notice(
+            f"long-{item['run']}-{item['turn']}", n, f"#{n} 這一輪超過 2 小時還沒回報",
+            ["可能只是工作比較大，也可能卡住了。工作目錄還由這張單使用，其他單要等它。"],
+            steps=["在 Paseo 打開這張單的 agent，看最後在做什麼。",
+                   "還在做事就不用處理，這一輪不會再提醒。",
+                   "停著不動，就傳訊息請主 agent 確認現況並回報。"],
+        )  # fmt: skip
 
     def lingering(self, item, run, agent):
         """The work was handed in, but something on the implementation host does not end. Nobody else would
