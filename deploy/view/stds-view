@@ -10,24 +10,28 @@ export PATH="$HOME/.local/bin:$PATH"
 src="$HOME/stds-view"
 cfg="$HOME/.config/stds-view/environment"   # the application's settings
 run="$HOME/.local/state/stds-view"
-port=4300 dbport=55433 db=stds-view-db need_mb=2000
+port=4300 tryport=4301 dbport=55433 db=stds-view-db need_mb=2000
 say() { echo "$*" >&2; }
 told=""
 die() { say "$*"; told=1; exit 1; }
+serve() { # serve <version directory> <port>
+  set -a
+  # shellcheck disable=SC1090,SC1091
+  { . "$cfg"; . "$1/target"; }
+  APP_ENV="${APP_ENV:-development}"
+  # The test login lets anyone in as anyone, so this never offers it.
+  AUTH_TEST_LOGIN=false LISTEN_HOST=127.0.0.1 PORT=$2 STATIC_DIR="$1/web/browser"
+  set +a
+  exec "$1/server"
+}
+answers() { curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$1/readyz" 2>/dev/null; }
 
 want="${1:-dev}"
 case "$want" in
-  serve) # started by stds-view.service
-    set -a
-    # shellcheck disable=SC1090,SC1091
-    { . "$cfg"; . "$run/current/target"; }
-    # The test login lets anyone in as anyone, so this never offers it.
-    AUTH_TEST_LOGIN=false LISTEN_HOST=127.0.0.1 PORT=$port STATIC_DIR="$run/current/web/browser"
-    set +a
-    exec "$run/current/server" ;;
+  serve) serve "$run/current" "$port" ;; # started by stds-view.service
   status)
     cat "$run/shown" 2>/dev/null || echo "還沒有顯示過任何版本"
-    curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$port/readyz" 2>/dev/null || die "服務沒有回應。看紀錄：journalctl --user -u stds-view -n 50"
+    answers "$port" || die "服務沒有回應。看紀錄：journalctl --user -u stds-view -n 50"
     exit 0 ;;
   dev) ;;
   *) [[ "$want" =~ ^[1-9][0-9]*$ ]] || die "用法：stds-view [PR 編號 | status]，不給編號就是 dev" ;;
@@ -41,7 +45,13 @@ free=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
 log="$run/build.log"
 : > "$log"
 # Everything up to "stop" leaves the version that is shown now running.
-trap '[[ $? == 0 || -n "$told" ]] || say "切換失敗。紀錄：$log"' EXIT
+trial=""
+finish() {
+  local code=$?
+  [[ -z "$trial" ]] || kill "$trial" 2>/dev/null || true
+  [[ $code == 0 || -n "$told" ]] || say "切換失敗。紀錄：$log"
+}
+trap finish EXIT
 tool() { if command -v mise >/dev/null; then nice -n 15 mise exec -- "$@"; else nice -n 15 "$@"; fi 9>&-; }
 
 cd "$src"
@@ -62,6 +72,11 @@ if [[ "$want" != dev ]]; then
   fi
   name="PR $want（commit ${head:0:7}，已合上最新 dev）"
 fi
+
+# Only a hint: a setting can be optional, and the trial run below finds the ones that are not.
+unset_keys=$(grep -oE '^[A-Z][A-Z0-9_]*=' .env.example 2>/dev/null | grep -vE '^(APP_ENV|LISTEN_HOST|PORT|AUTH_TEST_LOGIN|DATABASE_URL|STATIC_DIR)=' \
+  | while read -r key; do grep -qE "^(export )?$key" "$cfg" || echo "${key%=}"; done) || true
+[[ -z "$unset_keys" ]] || say "提醒：$cfg 沒有這些設定：${unset_keys//$'\n'/、}"
 
 say "建置中，原本的畫面繼續可用"
 lock=$(sha256sum frontend/package-lock.json)
@@ -99,19 +114,39 @@ url() { echo "postgres://stds:stds@127.0.0.1:$dbport/$1?sslmode=disable"; }
 # Two merged issues can carry their migration numbers in the other order.
 (cd backend && tool go tool goose -allow-missing -dir migrations postgres "$(url "$data")" up) >> "$log" 2>&1
 
+# Run it beside the version that is shown now. A missing setting is found here, not after the switch.
+target() { echo "DATABASE_URL='$(url "$data")'" > "$run/next/target"; }
+target
+(serve "$run/next" "$tryport") > "$run/trial.log" 2>&1 9>&- &
+trial=$!
+works=""
+for _ in $(seq 30); do
+  kill -0 "$trial" 2>/dev/null || break
+  if answers "$tryport"; then works=1; break; fi
+  sleep 1
+done
+kill "$trial" 2>/dev/null || works=""
+wait "$trial" || true
+trial=""
+if [[ -z "$works" ]]; then
+  say "$name 開不起來，沒有切換。它的紀錄："
+  tail -n 3 "$run/trial.log" >&2
+  die "寫著 missing environment variables 時，把列出的設定補進 $cfg，再執行一次"
+fi
+
 systemctl --user stop stds-view.service
 if [[ "$want" != dev ]]; then
   sql "DROP DATABASE IF EXISTS view_pr WITH (FORCE)"
   sql "ALTER DATABASE view_next RENAME TO view_pr"
   data=view_pr
 fi
-echo "DATABASE_URL='$(url "$data")'" > "$run/next/target"
+target
 rm -rf "$run/current"
 mv "$run/next" "$run/current"
 echo "$name，切換時間 $(date '+%m/%d %H:%M')" > "$run/shown"
 systemctl --user start stds-view.service
 for _ in $(seq 30); do
-  if curl -fsS -m 5 -o /dev/null "http://127.0.0.1:$port/readyz" 2>/dev/null; then
+  if answers "$port"; then
     echo "現在顯示：$name"
     exit 0
   fi

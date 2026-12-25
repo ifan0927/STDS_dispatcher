@@ -13,10 +13,14 @@ STUBS = {
     "npx": '[[ $BREAK != build ]] || exit 1; mkdir -p "$4/browser"; cp ../page "$4/browser/"',
     "go": """
 echo "go $*" >> "$LOG"
-if [[ $1 == build ]]; then printf '#!/bin/bash\\nenv\\n' > "$3"; chmod +x "$3"; else [[ $BREAK != migrate ]]; fi""",
+if [[ $1 == build ]]; then cp "$HOME/bin/server" "$3"; else [[ $BREAK != migrate ]]; fi""",
+    "server": """
+env
+[[ $BREAK != setting ]] || { echo "missing environment variables: MAIL_KEY"; exit 1; }
+[[ $PORT != 4301 ]] || exec /bin/sleep 60""",
     "docker": 'echo "docker $*" >> "$LOG"',
     "systemctl": 'echo "systemctl $*" >> "$LOG"',
-    "curl": "[[ $BREAK != start ]]",
+    "curl": "[[ $BREAK != setting && ( $BREAK != start || $* != *:4300/* ) ]]",
     "sleep": ":",
     "awk": "[[ $BREAK == memory ]] && echo 100 || echo 5000",
     "id": "echo 1000",
@@ -114,6 +118,7 @@ class View(unittest.TestCase):
             (("7",), "memory", "記憶體"),
             (("7",), "build", "切換失敗"),
             (("7",), "migrate", "切換失敗"),
+            (("7",), "setting", "missing environment variables: MAIL_KEY"),
         ):
             with self.subTest(args=args, stop=stop):
                 code, out, log = self.view(*args, stop=stop)
@@ -128,6 +133,14 @@ class View(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("沒有啟動", out)
 
+    def test_settings_that_a_version_asks_for_are_named(self):
+        (self.origin / ".env.example").write_text("# A=\nGOOGLE_CLIENT_ID=\nLISTEN_HOST=\nMAIL_KEY=\n")
+        self.change("dev")
+        code, out, _ = self.view()
+        self.assertEqual(code, 0, out)  # it may be optional
+        (hint,) = [line for line in out.splitlines() if line.startswith("提醒")]
+        self.assertTrue(hint.endswith("沒有這些設定：MAIL_KEY"), hint)
+
     def test_the_service_never_offers_the_test_login(self):
         self.view()
         out = self.view("serve")[1].splitlines()
@@ -135,6 +148,7 @@ class View(unittest.TestCase):
             "AUTH_TEST_LOGIN=false",
             "LISTEN_HOST=127.0.0.1",
             "PORT=4300",
+            "APP_ENV=development",
             "GOOGLE_CLIENT_ID=x y",
         ):
             self.assertIn(line, out)
