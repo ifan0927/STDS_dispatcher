@@ -24,6 +24,12 @@ to = "owner@example.com"
 # Optional. Alarms go here instead: something broke and it is not a question for the owner.
 # alert_to = "alerts@example.com"
 
+# Optional. Notices go to a Discord forum channel, one post per issue. Alarms are mailed as well, everything
+# else only when Discord fails. The webhook address goes into secrets/discord-webhook: it is a password.
+# [discord]
+# user = "123456789012345678"        # your user ID, for the mention that makes the phone ring
+# alarm_post = "123456789012345678"  # printed by flowctl discord
+
 [preview]
 # The address in the walkthrough mail. The implementation host serves port 4200 to the tailnet only:
 #   sudo tailscale serve --bg --https=4200 http://localhost:4200

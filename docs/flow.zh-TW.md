@@ -7,6 +7,7 @@ GitHub 保存業務事實，Restate 保存流程走到哪裡。規劃機決定�
 | `flow/rules.py` | 規劃機 | 狀態機：哪個事件可以轉移、下一張是誰 |
 | `flow/service.py` | 規劃機 | Restate 的 `Project`、`Impact`、`Legacy` |
 | `flow/impact.py` | 規劃機 | 評分題目、硬規則、合併兩家分數 |
+| `flow/chat.py` | 規劃機 | 發通知到 Discord |
 | `flow/hub.py` | 規劃機 | 讀 GitHub、寫 GitHub、呼叫實作機、寄信 |
 | `flow/spec.py` | 兩機 | 批次、扣住、決議與批次留言的格式 |
 | `flow/score.py` | 規劃機 | 評分帳號內執行模型，沒有其他權限 |
@@ -116,6 +117,7 @@ for v in claude codex; do sudo -u stds-ctl python3 -c 'import socket,sys; s=sock
 | `sudo flowctl dump` | 完整流程資料，含執行識別 |
 | `sudo flowctl stats` | 每條規則觸發幾次、工作目錄的占用時間 |
 | `sudo flowctl clear <名稱>` | 清掉 `status` 上已排除的警示，例如 `每日備份失敗` |
+| `sudo flowctl discord` | 發一則測試到 Discord 的警報貼文 |
 | `sudo flowctl wake` | 立刻看一次，不等下一分鐘 |
 
 輪到 Ifan 時一律寄信，標題寫要做的事，內文先列步驟：需要你決定、需要測試先審、需要原型走查、需要最終審查與合併。同時指派工作單，三種審查另外把 Ifan 掛成 PR 的 reviewer，改完再送審時會重掛。回覆沒有生效時（指令打錯、正式審查只留 Comment、先審按了 Approve）會寄信提醒。
@@ -241,6 +243,35 @@ sudo flowctl watch
 ```
 
 服務端設定每 5 分鐘一次，寬限 15 分鐘。通知要走這台主機以外的管道。
+
+### Discord 通知
+
+選用。設定後，通知發到 Discord 的論壇頻道，一張單一則貼文，後續都接在同一則。沒有設定時全部寄信。
+
+| 通知 | Discord | 信 |
+|---|---|---|
+| 警報 | 標記你，全部接在「警報」貼文 | 也寄 |
+| 警報恢復 | 不標記，接在「警報」貼文 | 也寄 |
+| 輪到你回覆的事 | 標記你 | Discord 發不出去才寄 |
+| 每週摘要、重建結果 | 不標記 | Discord 發不出去才寄 |
+
+每則只發一次，失敗就改寄信。Discord 收下了但回應遺失時會多收到一封信，下一則可能開出第二則貼文，通知不會漏。貼文編號存在流程資料裡，重啟後會接回。手動刪掉貼文或重建流程資料後，下一則會開新貼文。
+
+提問內容、評分理由和信件裡的舊系統現況都會經過 Discord。頻道只留給自己看，伺服器的通知設成「僅限 @mentions」。
+
+1. 在 Discord 建一個論壇頻道，在頻道設定的「整合」新增 webhook，複製網址。拿到網址的人就能在頻道發文，不要貼到對話或 issue。
+2. 在規劃機以 root 存網址：
+
+   ```bash
+   read -rsp "webhook url: " U; echo
+   printf '%s' "$U" > /etc/stds-flow/secrets/discord-webhook; unset U
+   chown stds-ctl:stds-ctl /etc/stds-flow/secrets/discord-webhook && chmod 600 /etc/stds-flow/secrets/discord-webhook
+   ```
+
+3. 在 `control.toml` 加 `[discord]` 和 `user`（你的使用者 ID，在 Discord 開啟開發者模式後可以複製）。
+4. 執行 `sudo flowctl discord`，手機會收到一則測試。把印出的 `alarm_post` 填進 `[discord]`，再執行 `sudo systemctl restart stds-flow` 和 `sudo flowctl doctor`。
+
+`alarm_post` 讓流程和 `flowctl watch` 用同一則警報貼文，Restate 停掉時也找得到。要停用就拿掉 `[discord]` 再重啟。
 
 ### 觸發計數
 

@@ -360,6 +360,8 @@ def short(body):
 class Hub:
     """The effects named by rules.Engine."""
 
+    chat = None  # Discord, when it is set up
+
     def __init__(self, gh, call, mailer):
         self.gh, self.call, self.mailer = gh, call, mailer
 

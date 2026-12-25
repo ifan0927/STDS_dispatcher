@@ -5,11 +5,12 @@ import os
 import tempfile
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import flowsim
-from flow import agent, ctl, hub, mail, rules, spec
+from flow import agent, chat, ctl, hub, mail, rules, spec
 from flow.ctl import show
 from flow.hub import Facts
 from flowcase import HARD, TWO
@@ -345,7 +346,7 @@ class Use(Steps):
         self.s.until(lambda: "叫醒 Claude 失敗：#99 提問" in self.board_text())
         self.assertIn("429", show(self.status()))
         (m,) = self.mails("需要你決定")
-        self.assertIn("不用貼這封信", m["text"])
+        self.assertIn("不用貼這則通知", m["text"])
         self.decide(99, self.ticket(99)[0])
         self.s.until(lambda: "叫醒 Claude 失敗" not in self.board_text())
         self.assertNotIn("叫醒 Claude 失敗", show(self.status()))
@@ -362,7 +363,7 @@ class Use(Steps):
         self.s.until(lambda: self.mails("需要你決定"))
         self.settle()
         (m,) = self.mails("需要你決定")
-        self.assertIn("把這封信貼到 Claude 專案討論。", m["text"])
+        self.assertIn("把這則通知貼到 Claude 專案討論。", m["text"])
         self.assertIn("等 Ifan：#99", self.board_text())
         self.assertNotIn("叫醒", self.board_text())
 
@@ -959,6 +960,133 @@ class Heartbeat(unittest.TestCase):
         count, error = self.watch()
         self.assertEqual(count, 1)
         self.assertNotIn("secret-id", error)
+
+
+class Chat(Steps):
+    def setUp(self):
+        super().setUp()
+        self.s.env.hub.chat = flowsim.SimDiscord(self.w)
+
+    def posts(self):
+        return [(x["name"], x["sent"]) for x in (self.w.read()["discord"] or {}).values()]
+
+    def reviewed(self):
+        self.issue(99, title="名稱")
+        self.batch(99)
+        self.go()
+        pr = self.deliver(99)
+        self.green(pr)
+        self.wait(99, "等 Ifan")
+        self.settle(3)
+        return pr
+
+    def again(self, pr):
+        self.review(pr, "CHANGES_REQUESTED", "改")
+        self.wait(99, "實作中")
+        self.deliver(99)
+        self.green(pr)
+        self.wait(99, "等 Ifan")
+        self.settle(3)
+
+    def down(self, *what):
+        with self.w.open() as w:
+            w["down"] = list(what)
+
+    def test_one_issue_stays_in_one_post_and_is_not_mailed(self):
+        self.again(self.reviewed())
+        ((name, sent),) = self.posts()
+        self.assertEqual(name, "#99 名稱")
+        self.assertEqual(len(sent), 2)
+        for body in sent:
+            self.assertTrue(body["content"].startswith("<@42> #99 需要最終審查與合併"))
+            self.assertEqual(body["allowed_mentions"], {"users": ["42"]})
+        self.assertFalse(self.mails())
+
+    def test_what_discord_does_not_take_is_mailed_instead(self):
+        self.down("discord")
+        pr = self.reviewed()
+        self.assertEqual((len(self.mails("需要最終審查")), self.posts()), (1, []))
+        self.assertIn("discord", self.status()["faults"])
+        self.down()
+        self.again(pr)
+        self.assertEqual((len(self.mails()), len(self.posts())), (1, 1))
+        self.assertNotIn("discord", self.status()["faults"])
+
+    def test_a_lost_answer_shows_it_twice_but_never_repeats(self):
+        self.down("discord-receipt")
+        self.reviewed()
+        self.settle(20)
+        self.assertEqual((len(self.mails()), [len(sent) for _, sent in self.posts()]), (1, [1]))
+
+    def test_a_deleted_post_is_opened_again(self):
+        pr = self.reviewed()
+        with self.w.open() as w:
+            w["discord"].clear()
+        self.again(pr)
+        self.assertEqual([len(sent) for _, sent in self.posts()], [1])
+        self.assertFalse(self.mails())
+
+    def test_an_alarm_goes_both_ways_and_its_end_does_not_ring(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        self.down("ssh", "mail")
+        self.s.until(lambda: self.posts(), 200)
+        self.settle(20)  # the mail is tried again, the message is not
+        self.assertEqual([len(sent) for _, sent in self.posts()], [1])
+        self.down()
+        self.s.until(lambda: self.mails("已恢復"), 60)
+        self.settle(10)
+        ((name, sent),) = self.posts()
+        self.assertEqual(name, "警報")
+        self.assertEqual([x["content"][:5] for x in sent], ["<@42>", "已恢復：連"])
+        self.assertEqual(len(self.mails("連不到實作機")), 1)
+
+
+class ChatMessage(unittest.TestCase):
+    def test_a_long_notice_fits_the_limits_of_discord(self):
+        lines = ["說明" * 2000] + [f"第 {i} 項：" + "長" * 3000 for i in range(40)]
+        m = {"key": "ask-1", "n": 5, "title": "長" * 300, "subject": "#5 " + "長" * 3000, "lines": lines,
+             "steps": ["做" * 5000]}  # fmt: skip
+        body = chat.message(m, "42")
+        (e,) = body["embeds"]
+        self.assertLessEqual(len(body["content"]), 2000)
+        self.assertLessEqual(len(e["fields"]), 25)
+        self.assertTrue(all(0 < len(f["value"]) <= 1024 and len(f["name"]) <= 256 for f in e["fields"]))
+        total = len(e["description"]) + sum(len(f["name"]) + len(f["value"]) for f in e["fields"])
+        self.assertLessEqual(total, 6000)
+
+    def test_the_address_never_shows_in_an_error(self):
+        for answer in (OSError("https://discord.test/secret"), urllib.error.HTTPError("https://discord.test/secret", 429, "x", {}, None)):  # fmt: skip
+            with patch.object(chat.urllib.request, "urlopen", side_effect=answer):
+                with self.assertRaises(RuntimeError) as e:
+                    chat.Discord("https://discord.test/secret", 1).check()
+            self.assertNotIn("secret", str(e.exception))
+
+    def test_the_configured_alarm_post_is_used_until_it_is_deleted(self):
+        calls = []
+
+        def answer(method, query, body=None):
+            calls.append(query)
+            return None if "7" in query else {"channel_id": "8"}
+
+        d = chat.Discord("https://discord.test/secret", 1, "7")
+        with patch.object(d, "_call", side_effect=answer):
+            m = {"key": "offline-1", "n": None, "subject": "x", "lines": []}
+            self.assertEqual(d.send(m), ["alarm", "8"])
+            self.assertEqual(d.send(m, {"alarm": "8"}), ["alarm", "8"])
+        self.assertEqual(calls, ["?wait=true&thread_id=7", "?wait=true", "?wait=true&thread_id=8"])
+
+    def test_an_alarm_without_restate_needs_only_one_way_to_work(self):
+        box = MagicMock()
+        with patch.object(ctl, "direct", return_value=box):
+            box.send_mail.side_effect = RuntimeError("mail")
+            ctl.tell(ctl.notice("watch", "x", []))
+            box.chat.send.assert_called_once()
+            box.chat.send.side_effect = RuntimeError("discord")
+            with self.assertRaises(RuntimeError):
+                ctl.tell(ctl.notice("watch", "x", []))
 
 
 class Mail(unittest.TestCase):

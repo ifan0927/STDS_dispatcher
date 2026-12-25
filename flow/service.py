@@ -24,7 +24,9 @@ from restate import (
 )
 
 from flow import impact, rules, spec
+from flow.chat import Discord
 from flow.hub import App, Hub, rouser, smtp, ssh
+from flow.mail import alarm
 
 log = logging.getLogger("stds-flow")
 KEY = "STDS"
@@ -72,8 +74,14 @@ class Env:
         self.preview_url = c.get("preview", {}).get("url")
         if c.get("wake", {}).get("url"):
             self.rouse = rouser(c["wake"]["url"], (folder / "wake-token").read_text().strip())
+        chat = c.get("discord")
+        if chat:
+            chat = Discord(
+                (folder / "discord-webhook").read_text().strip(), chat["user"], chat.get("alarm_post")
+            )
         # Separate clients: an analysis may read while the project object writes.
         self.hub, self.reader = hub(), hub()
+        self.hub.chat = chat
 
     async def score(self, vendor, prompt, schema):
         return await ask_model(self.c["score"][vendor], prompt, schema)
@@ -255,7 +263,24 @@ async def concluded(ctx: ObjectContext, result: dict) -> None:
 
 @project.handler()
 async def notice(ctx: ObjectContext, m: dict) -> None:
-    """One mail. The assignment does not wait for it."""
+    """One notice. The assignment does not wait for it.
+
+    With Discord a request goes there and is mailed only if that failed. An alarm always goes both ways.
+    """
+    if env.hub.chat and not m.get("posted"):
+        p = {**rules.project(), **(await ctx.get("project", type_hint=dict) or {})}
+        m = {**m, "posted": True}  # a mail that is tried again does not ring again
+        try:
+            key, post = await step(ctx, "discord", lambda: env.hub.chat.send(m, p["posts"]), attempts=1)
+            p["posts"][key] = post
+            p["faults"].pop("discord", None)
+            ctx.set("project", p)
+            if not alarm(m["key"]):
+                return
+        except rules.StepFailed as exc:
+            row = p["faults"].setdefault("discord", {"since": int(await ctx.time()), "count": 0})
+            row.update(count=row["count"] + 1, error=str(exc)[:300])
+            ctx.set("project", p)
     try:
         await step(
             ctx,

@@ -301,6 +301,30 @@ class Flow(Acceptance):
         self.wait(99, "等 Ifan", 60)
         self.assertEqual(self.started(99), 1)
 
+    def test_10c_a_restart_keeps_the_discord_post_of_an_issue(self):
+        with self.w.open() as w:
+            w["discord"] = {}
+        self.s.kill(self.s.app)
+        self.s.start_app()
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        pr = self.deliver(99)
+        self.green(pr)
+        sent = lambda: [len(x["sent"]) for x in self.w.read()["discord"].values()]  # noqa: E731
+        self.s.until(lambda: sent() == [1], 60)
+        self.s.kill(self.s.server)
+        self.s.kill(self.s.app)
+        self.s.start_server()
+        self.s.start_app()
+        self.review(pr, "CHANGES_REQUESTED", "改")
+        self.wait(99, "實作中", 60)
+        self.deliver(99)
+        self.green(pr)
+        self.s.until(lambda: sum(sent()) == 2, 60)
+        self.assertEqual(sent(), [2])
+        self.assertFalse(self.mails())
+
     def test_11_state_lost_then_rebuilt_from_github(self):
         import shutil
 
