@@ -1,4 +1,4 @@
-"""What a mail says: the action in the subject, the steps first, the background after them."""
+"""What a mail says: what happened in the title, the facts, then what to do about it."""
 
 import re
 from html import escape
@@ -11,6 +11,48 @@ TURNS = {
     "prototype": "需要原型走查",
     "review": "需要最終審查與合併",
 }
+# Something broke on a machine or in the flow. The rest waits for the owner's answer or is for reading.
+ALARMS = {
+    "offline", "fault", "refused", "stuck", "quota", "unsafe", "busy", "long", "late", "watch", "alert", "back",
+}  # fmt: skip
+# What to do, for mails that have no steps of their own.
+HELP = {
+    "offline": [
+        "在規劃機執行 `sudo flowctl doctor`，看「實作機」那一行的原因。",
+        "SSH 連不上，就看實作機有沒有開機、網路通不通。",
+        "SSH 正常，就在實作機執行 `paseo ls`。沒有回應就重新啟動 Paseo，流程會自己接上。",
+    ],
+    "fault": [
+        "先等幾分鐘，系統會一直重試，恢復時會再寄信。",
+        "沒有恢復，就在規劃機執行 `sudo flowctl doctor`，看哪一行是「失敗」。",
+        "把這封信和 `doctor` 的結果貼到 Claude 專案討論。",
+    ],
+    "refused": [
+        "在實作機執行 `~/.local/bin/stds-q doctor`，看哪一項不正常。",
+        "把這封信和結果貼到 Claude 專案討論。排除後會自動重試。",
+    ],
+    "stuck": [
+        "在規劃機執行 `journalctl -u stds-flow --since '1 hour ago'`，看評分失敗的原因。",
+        "把這封信和結果貼到 Claude 專案討論。",
+    ],
+    "quota": ["看 Claude 和 Codex 的額度何時恢復。", "恢復後會自動重評，不用做別的事。"],
+    "unsafe": [
+        "在 Paseo 打開這張單的 agent，請它提交並推送留下的內容。",
+        "清理後會自動繼續，不用再通知系統。",
+    ],
+    "late": ["在 Paseo 打開這張單的 agent，請它完成回報。", "回報並分析完成後會自動繼續。"],
+    "watch": [
+        "在規劃機執行 `sudo flowctl status`，看停在哪裡。",
+        "執行 `journalctl -u stds-flow --since '1 hour ago'`，把兩個結果貼到 Claude 專案討論。",
+    ],
+    "batch": ["打開批次單，照下面的原因修正。", "改好後一分鐘內會自動重讀。"],
+    "invalid": ["打開工作單，修正相依段的寫法。", "改好後一分鐘內會自動重讀。"],
+}
+OVER = "已恢復："
+
+
+def alarm(key):
+    return key.partition("-")[0] in ALARMS
 
 
 def ask(url, choice=False, wakes=False):
@@ -61,15 +103,23 @@ def turn(kind, pr, preview=None):
     ]
 
 
+def _name(url):
+    """A short name for an address of the target repo. Others are shown in full."""
+    m = re.fullmatch(re.escape(LINK) + r"/(issues|pull)/(\d+)(/files)?(#issuecomment-\d+)?", url)
+    if not m:
+        return url
+    return f"#{m[2]} 的留言" if m[4] else f"PR #{m[2]}" if m[1] == "pull" else f"#{m[2]}"
+
+
 def _inline(text):
     """Links and `code`, on text that is escaped piece by piece."""
     out = []
     for part in re.split(r"(https?://[^\s）)]+|`[^`]+`)", text):
         if part.startswith("http"):
-            out.append(f'<a href="{escape(part)}">{escape(part)}</a>')
+            out.append(f'<a href="{escape(part)}">{escape(_name(part))}</a>')
         elif len(part) > 2 and part.startswith("`"):
             out.append(
-                '<code style="background:#f0f2f5;padding:1px 5px;border-radius:4px">'
+                '<code style="background:#eceff3;padding:1px 6px;border-radius:4px;font-size:14px">'
                 f"{escape(part[1:-1])}</code>"
             )
         else:
@@ -77,30 +127,71 @@ def _inline(text):
     return "".join(out)
 
 
-def _line(text):
-    m = re.match(r"([^：:\s#]{2,6})：(.+)", text, re.S)
-    return f"<b>{escape(m[1])}</b>：{_inline(m[2])}" if m else _inline(text)
+def fact(line):
+    """("原因", "...") for a line that starts with a short name, or None for a plain sentence."""
+    m = re.fullmatch(r"([^：:，。「`#][^：:，。`]{0,19})：(.+)", line, re.S)
+    return (m[1], m[2]) if m else None
 
 
-def render(subject, steps, lines, n):
+def buttons(steps, n):
+    """The addresses in the steps, and the issue itself."""
+    out = {}
+    for url in re.findall(r"https?://[^\s）)]+", "\n".join(steps)):
+        if url.startswith(LINK):
+            out.setdefault(url, "看留言" if "#issuecomment" in url else "打開 PR")
+        else:
+            out.setdefault(url, "打開預覽")
+    out.setdefault(f"{LINK}/issues/{n}" if n else f"{LINK}/issues", f"打開 #{n}" if n else "看所有工作單")
+    return [(name, url) for url, name in out.items()]
+
+
+def render(subject, steps, lines, n, alert=False):
     """Return the plain text and the HTML of one mail."""
-    link = f"{LINK}/issues/{n}" if n else f"{LINK}/issues"
     lines = [x for x in lines if x.strip()]
+    links = buttons(steps, n)
     text = [subject, ""]
     if steps:
         text += ["你要做的事", *[f"{i}. {s}" for i, s in enumerate(steps, 1)], "", "背景"]
-    text += [*lines, "", link]
-    p = '<p style="margin:0 0 10px">'
+    text += [*lines, "", links[-1][1]]
+
+    color, tint = ("#b42318", "#fff4f2") if alert else ("#1f4fbf", "#f1f5ff")
+    if subject.startswith(OVER):
+        color = "#1a7f4b"
+    label, colon, title = subject.partition("：")
+    if not colon:
+        label, title = "STDS 警報" if alert else "STDS 流程", subject
+    cell = "padding:8px 0;border-bottom:1px solid #e6e9ee;vertical-align:top"
     html = [
-        "<div style=\"font:15px/1.7 -apple-system,'Noto Sans TC',sans-serif;color:#1f2933;max-width:640px\">",
-        f'<h2 style="font-size:18px;margin:0 0 14px">{escape(subject)}</h2>',
+        "<div style=\"font:16px/1.6 -apple-system,'PingFang TC','Noto Sans TC',sans-serif;"
+        'color:#1c2430;background:#ffffff;max-width:600px">'
+        f'<div style="background:{color};color:#ffffff;padding:14px 20px">'
+        f'<div style="font-size:14px">{escape(label)}</div>'
+        f'<div style="font-size:20px;font-weight:700;line-height:1.35">{escape(title)}</div></div>'
+        '<div style="padding:16px 20px 20px">'
     ]
     if steps:
-        items = "".join(f'<li style="margin:0 0 8px">{_inline(s)}</li>' for s in steps)
+        items = "".join(f'<li style="margin:0 0 6px">{_inline(s)}</li>' for s in steps)
         html.append(
-            '<div style="background:#eef6ff;border-left:4px solid #2f6fd0;padding:12px 16px;margin:0 0 18px">'
-            f'<b>你要做的事</b><ol style="margin:8px 0 0;padding-left:20px">{items}</ol></div>'
+            f'<div style="background:{tint};padding:14px 18px;margin:0 0 16px;border-radius:6px">'
+            f'<b style="color:{color}">你要做的事</b>'
+            f'<ol style="margin:8px 0 0;padding-left:22px">{items}</ol></div>'
         )
-    html += [f"{p}{_line(x)}</p>" for x in lines]
-    html.append(f'{p}<a href="{link}">在 GitHub 開啟</a></p></div>')
+    html += [f'<p style="margin:0 0 10px">{_inline(x)}</p>' for x in lines if not fact(x)]
+    rows = "".join(
+        f'<tr><td style="{cell};padding-right:12px;color:#5b6675;width:28%">{escape(name)}</td>'
+        f'<td style="{cell}">{_inline(value)}</td></tr>'
+        for name, value in filter(None, map(fact, lines))
+    )
+    if rows:
+        html.append(
+            f'<table role="presentation" style="border-collapse:collapse;width:100%;font-size:15px">{rows}</table>'
+        )
+    html.append('<div style="margin:18px 0 0">')
+    for i, (name, url) in enumerate(links):
+        fill = f"background:{color};color:#ffffff" if i == 0 else f"background:#ffffff;color:{color}"
+        html.append(
+            f'<a href="{escape(url)}" style="display:inline-block;{fill};border:1px solid {color};'
+            f'padding:9px 16px;margin:0 8px 8px 0;border-radius:6px;text-decoration:none">{escape(name)}</a>'
+        )
+    html.append("</div></div></div>")
     return "\n".join(text), "".join(html)

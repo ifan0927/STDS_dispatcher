@@ -476,6 +476,9 @@ class Audit(Steps):
         self.s.until(lambda: self.mails("連不到實作機"), 60)
         self.set(down=[])
         self.s.until(lambda: self.status()["offline"] is None)
+        self.settle(3)
+        self.assertEqual(len(self.mails("已恢復：連得到實作機")), 1)
+        self.assertTrue(all(m["alert"] for m in self.mails("連得到實作機") + self.mails("連不到實作機")))
 
     # The smaller findings
 
