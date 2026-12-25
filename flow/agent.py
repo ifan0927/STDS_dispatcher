@@ -145,8 +145,8 @@ class Agent:
         require(not self.s["preview"], "A preview is using the checkout")
         require(r["phase"] == "running", "This run is not waiting for a report")
         require(kind in ("ask", "checkpoint", "pr", "fail"), "Unknown report")
-        if kind != "fail":  # a call for help always gets through
-            self._workers_done(r)
+        # A call for help always gets through.
+        leftover = [] if kind == "fail" else self._workers_done(r)
         out = {
             "id": f"{key}-{r['turn']}",
             "issue": r["issue"],
@@ -198,6 +198,8 @@ class Agent:
                 )
                 out["review_session"] = self._reviewed(r, d["reviewer"])
             out["pr"] = r["pr"] = n
+        for k in leftover:  # last, so that a refused report changes nothing
+            self.paseo.archive(k)
         r.update(phase="reported", report=out)
         self.save()
         return {"received": kind, "run": key, "turn": r["turn"]}
@@ -216,14 +218,14 @@ class Agent:
         return {k for k in agents if k != root and under(k)}
 
     def _workers_done(self, r):
-        """A worker that left something open keeps the checkout from everybody. Only the coordinator knows
-        what it is, and after an accepted report the coordinator is gone. Nothing is closed from here."""
+        """The workers that only left empty shells, which are safe to end from here.
+
+        Anything else that a worker left open keeps the checkout from everybody. Only the coordinator knows
+        what it is, and after an accepted report the coordinator is gone."""
         agents = self.paseo._agents()
-        left = [
-            f"{k} ({why})"
-            for k in sorted(self._below(agents, r["agent"]))
-            if (why := open_work(agents[k]))
-        ]
+        left = {k: why for k in sorted(self._below(agents, r["agent"])) if (why := open_work(agents[k]))}
+        empty = [k for k in left if self.paseo.only_empty_shells(k, agents[k])]
+        left = [f"{k} ({why})" for k, why in left.items() if k not in empty]
         require(
             not left,
             "Report not accepted, nothing was recorded. Workers that are not finished: "
@@ -233,6 +235,7 @@ class Agent:
             "process it opened, such as an idle bash. Do not archive the implementer, it is needed again. Wait ten "
             "seconds, then send the same report again. If it cannot be closed, use Q fail and name the worker.",
         )
+        return empty
 
     def _reviewed(self, r, reviewer):
         """The cross-vendor review: a finished session below this coordinator, by another vendor.

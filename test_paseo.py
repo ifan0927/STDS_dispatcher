@@ -9,12 +9,14 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from paseo import Paseo
+from paseo import Paseo, _terminals
 
 ROOT, CHILD, GRAND, OTHER = [f"{n:08d}-0000-4000-8000-000000000000" for n in range(1, 5)]
 
@@ -276,6 +278,53 @@ class PaseoTests(unittest.TestCase):
 
         self.mock.side_effect = race
         self.assertFalse(self.client.quiet(self.run_data))
+
+    def left(self, *commands):
+        """What a Codex session with these terminals looks like, made of real processes."""
+        script = (
+            "import subprocess, sys\n"
+            "p = [subprocess.Popen(c, stdin=subprocess.PIPE, stdout=subprocess.PIPE) for c in eval(sys.argv[1])]\n"
+            "print(flush=True)\n"
+            "sys.stdin.read()\n"
+            "[x.kill() for x in p]\n"
+        )
+        codex = subprocess.Popen(
+            ["/opt/bin/codex", "-c", script, repr(commands)],
+            executable=sys.executable,
+            env={**os.environ, "PASEO_AGENT_ID": CHILD},
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        self.addCleanup(codex.communicate)
+        codex.stdout.readline()
+        until = time.time() + 5
+        while time.time() < until and not all(
+            used or argv == ["bash", "--norc", "--noprofile"] for _, argv, used in _terminals(CHILD)
+        ):
+            time.sleep(0.02)
+
+    def empty(self, count, pending=(), **extra):
+        agent = row(CHILD, backgroundWork={"count": count}, **{"waitingOn": count, **extra})
+        with patch.object(self.client, "_call", return_value={"PendingPermissions": list(pending)}):
+            return self.client.only_empty_shells(CHILD, agent)
+
+    @unittest.skipUnless(Path("/proc/self/environ").exists(), "needs /proc")
+    def test_empty_shells_are_told_from_shells_in_use(self):
+        shell = ["bash", "--norc", "--noprofile"]
+        self.assertFalse(self.empty(1))  # nothing found, so nothing is known
+        self.left(shell, shell)
+        self.assertTrue(self.empty(2))
+        self.assertFalse(self.empty(3))  # one of them is something else
+        self.assertFalse(self.empty(2, pending=[{"id": "x"}]))
+        self.assertFalse(self.empty(2, waitingOn=3))
+        for status in ("running", "error", "closed"):
+            self.assertFalse(self.empty(2, status=status), status)
+
+    @unittest.skipUnless(Path("/proc/self/environ").exists(), "needs /proc")
+    def test_a_shell_with_a_program_in_it_is_not_empty(self):
+        self.left(["bash", "-c", "sleep 60; true"])
+        self.assertFalse(self.empty(1))
 
 
 if __name__ == "__main__":

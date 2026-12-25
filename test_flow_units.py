@@ -358,6 +358,7 @@ class Host(unittest.TestCase):
                     **extra,
                 }
 
+            a.paseo.only_empty_shells = Mock(return_value=False)
             me = r["agent"]
             shell = {"backgroundWork": {"count": 1}, "waitingOn": 1}
             for name, rows in {
