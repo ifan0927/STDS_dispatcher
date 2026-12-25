@@ -378,6 +378,26 @@ class Use(Steps):
         self.stop(99)
         self.s.until(lambda: self.turns("需要原型走查"))
 
+    def test_empty_shells_are_ended_with_the_report(self):
+        self.issue(99)
+        self.issue(100)
+        self.batch(99, 100)
+        self.go()
+        r = self.running(99)
+        pr, reviewer = self.commit(r)
+        worker = self.leave_open(True)
+        with self.w.open() as w:
+            w["sessions"][worker]["shell"] = True
+        with self.s.agent() as a:
+            with self.assertRaises(ValueError):
+                a.report(r["id"], "pr", pr=pr, findings=[], reviewer=worker)
+            self.assertFalse(self.log("archive"))  # a refused report changes nothing
+            a.report(r["id"], "pr", pr=pr, findings=[], reviewer=reviewer)
+        self.stop(99)
+        self.assertEqual(self.log("archive"), [f"archive {worker}"])
+        self.running(100)
+        self.assertFalse(self.mails())
+
     def test_something_left_open_after_the_report_is_mailed_once(self):
         self.issue(98)
         self.issue(99, "Resume-after: #98 merged", title="原型走查：頁面")

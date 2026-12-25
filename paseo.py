@@ -58,6 +58,27 @@ def open_work(agent):
     return None
 
 
+def _terminals(key):
+    """The terminals of a Codex session: process ID, arguments, and whether something runs in it.
+
+    Paseo only counts them. Every process that a session opens carries the session's ID.
+    """
+    mine = {}
+    for path in Path("/proc").glob("[0-9]*"):
+        try:
+            if f"PASEO_AGENT_ID={key}".encode() not in (path / "environ").read_bytes().split(b"\0"):
+                continue
+            parent = int((path / "stat").read_text().rpartition(")")[2].split()[1])
+            mine[int(path.name)] = (parent, (path / "cmdline").read_text().split("\0")[:-1])
+        except (OSError, ValueError):
+            continue  # it ended, or belongs to somebody else
+    parents = {parent for parent, _ in mine.values()}
+    codex = {pid for pid, (_, argv) in mine.items() if argv and Path(argv[0]).name == "codex"}
+    return [
+        (pid, argv, pid in parents) for pid, (parent, argv) in mine.items() if parent in codex and argv
+    ]
+
+
 class Paseo:
     def __init__(self, c):
         self.c = c
@@ -200,6 +221,27 @@ class Paseo:
             "unconfirmed send, reconcile first",
         )
         return receipt["status"]
+
+    def only_empty_shells(self, key, agent):
+        """Whether a finished session keeps nothing but shells in which nothing runs. When in doubt, no."""
+        count = (agent.get("backgroundWork") or {}).get("count")
+        if agent.get("status") != "idle" or not count or agent.get("waitingOn") != count:
+            return False
+        if self._call("inspect", key, "--json").get("PendingPermissions") != []:
+            return False
+        empty = [
+            pid
+            for pid, argv, used in _terminals(key)
+            if not used
+            and Path(argv[0]).name in ("bash", "sh", "zsh")
+            and all(x.startswith("--") or x in ("-i", "-l") for x in argv[1:])
+        ]
+        return len(empty) == count
+
+    def archive(self, key):
+        """End a finished session with its shells. Paseo refuses while a turn runs, and the next message
+        brings the same session back."""
+        self._call("archive", _full_id(key), "--json")
 
     def logs(self, run):
         """Read-only activity diagnostic, intentionally discard all log content."""

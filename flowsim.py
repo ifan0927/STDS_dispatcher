@@ -311,6 +311,14 @@ class SimPaseo:
     def quiet(self, run=None):
         return not any(s["busy"] or s.get("open") for s in self.world.read()["sessions"].values())
 
+    def only_empty_shells(self, key, agent):
+        return bool(self.world.read()["sessions"][key].get("shell"))
+
+    def archive(self, key):
+        with self.world.open() as w:
+            w["sessions"][key].update(open=0, shell=False)
+            w["log"].append(f"archive {key}")
+
     def errored(self, run):
         return bool(self.world.read()["sessions"][run["agent"]].get("error"))
 
