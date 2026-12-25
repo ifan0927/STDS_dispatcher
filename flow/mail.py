@@ -13,13 +13,31 @@ TURNS = {
 }
 
 
-def ask(url, choice=False):
+def ask(url, choice=False, wakes=False):
     return [
-        "把這封信貼到 Claude 專案討論。",
+        "等 Claude 準備好建議再決定，不用貼這封信。批次單的「目前狀態」寫著叫醒失敗時才要貼到 Claude 專案討論。"
+        if wakes
+        else "把這封信貼到 Claude 專案討論。",
         *(["決定 PR 照現況（`accept`）還是要修改（`revise`）。"] if choice else []),
         "決定後由 Claude 貼出決議，流程會自動繼續。",
         f"要自己回覆的話，格式寫在這則留言：{url}",
     ]
+
+
+def wake(key, n, subject, batch=None, pr=None):
+    """What Claude is told: numbers to look up on GitHub. The private lines stay in the mail."""
+    kind, _, rest = key.partition("-")
+    return "\n".join(
+        [
+            f"event: {kind}",
+            *([f"batch: #{batch}"] if batch else []),
+            *([f"issue: #{n}"] if n else []),
+            *([f"pr: #{pr}"] if pr else []),
+            *([f"ticket: {rest}"] if kind == "ask" else []),
+            f"subject: {subject}",
+            f"{LINK}/issues/{n}" if n else f"{LINK}/issues",
+        ]
+    )
 
 
 def turn(kind, pr, preview=None):

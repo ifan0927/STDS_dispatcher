@@ -42,6 +42,12 @@ NEW = 5
 REWORK = ("changes", "revise", "moved", "respec", "conflict")
 # Questions about work that is already on a pull request. The answer must say whether it has to change.
 DELIVERED = ("pr", "described", "checkpoint", "gate-ok")
+# Mails that also start the planner's Claude: something is stuck, or needs an answer that takes homework.
+# The owner's own turn at a review is not one of them.
+WAKES = {
+    "ask": "提問", "busy": "交件後還有工作沒結束", "unsafe": "工作目錄無法交還", "refused": "無法開始",
+    "offline": "連不到實作機", "fault": "步驟連續失敗",
+}  # fmt: skip
 
 
 class StepFailed(Exception):
@@ -62,6 +68,7 @@ def project():
         "weekly": [],
         "week": None,
         "faults": {},
+        "unroused": {},  # Claude was not started for these, so the owner has to tell it
         "stats": {},
         "use": {},
         "use_now": None,
@@ -116,6 +123,14 @@ def display(item, waits):
     return ("等相依", "、".join(waits)) if waits else ("排隊中", item["reason"] or "")
 
 
+def unheard(unroused):
+    """What the owner has to tell Claude, because starting it failed."""
+    return [
+        (f"#{v['n']} " if v["n"] else "") + WAKES[k.partition("-")[0]]
+        for k, v in sorted(unroused.items())
+    ]
+
+
 def target(key):
     """The issue a hold key restrains. Keys are H<source>-<ticket>-<target>."""
     return int(key.rsplit("-", 1)[1])
@@ -164,6 +179,7 @@ class Engine:
         await self.guard("preview", self.previews)
         if still and self.positions() == before:
             await self.guard("dispatch", self.dispatch)
+        self.p["unroused"] = {k: v for k, v in self.p["unroused"].items() if self.unsettled(k, v["n"])}
         await self.guard("view", self.view)
         await self.guard("close", self.close_batches)
         self.weekly()
@@ -172,8 +188,10 @@ class Engine:
             await self.guard(f"assign #{n}", self.assignment, self.items[n])
         for m in self.mail:
             await self.fx("mail", **m)
-            if m["key"].startswith("ask-"):
-                await self.fx("rouse", key=m["key"], n=m["n"], subject=m["subject"])
+            if self.wakes(m["key"]):
+                item = self.items.get(m["n"]) or {}
+                text = mail.wake(m["key"], m["n"], m["subject"], item.get("batch"), item.get("pr"))
+                await self.fx("rouse", key=m["key"], n=m["n"], text=text)
         stats.use(self.p, self.items, self.f["agent"], self.now)
         self.p["last_tick"] = self.p["last_ok"] = self.now
         old = self.now - 60 * 86400
@@ -214,7 +232,7 @@ class Engine:
         for b in self.f["batches"]:
             no = str(b["number"])
             rows = [i for i in board["issues"] if i["batch"] == b["number"]]
-            text = spec.status(board["waiting"], rows, len(self.p["faults"]))
+            text = spec.status(board["waiting"], rows, len(self.p["faults"]), unheard(self.p["unroused"]))
             if self.p["views"].get(no) != spec.sha(text):
                 await self.fx("status", batch=b["number"], text=text)
                 self.p["views"][no] = spec.sha(text)
@@ -243,13 +261,31 @@ class Engine:
             kind = key.partition("-")[0]
             if kind not in ("ask", "turn"):
                 self.hit(kind)
+            if self.wakes(key) and kind != "ask":
+                lines = [*lines, "Claude 會收到通知並追查，不用貼這封信。"]
             self.mail.append(
                 {"key": key, "n": n, "subject": subject, "lines": lines, "legacy": legacy, "steps": list(steps)}
             )  # fmt: skip
 
+    def wakes(self, key):
+        return bool(self.f.get("wakes")) and key.partition("-")[0] in WAKES
+
+    def unsettled(self, key, n):
+        """Whether the condition behind a mail is still there."""
+        kind, _, rest = key.partition("-")
+        if kind == "ask":
+            return rest in self.p["tickets"]
+        if kind == "offline":
+            return bool(self.p["offline"])
+        if kind in ("fault", "refused"):
+            return (f"launch #{n}" if kind == "refused" else rest.rpartition("-")[0]) in self.p["faults"]
+        return (self.items.get(n) or {}).get("need") == kind
+
     def decision(self, ticket, n, brief, title, lines, url, legacy=False, choice=False):
         subject = f"#{n} 需要你決定：" + brief.removeprefix(f"#{n} ")
-        self.notice(f"ask-{ticket}", n, subject, [title, *lines], legacy, mail.ask(url, choice))
+        self.notice(
+            f"ask-{ticket}", n, subject, [title, *lines], legacy, mail.ask(url, choice, self.wakes("ask"))
+        )
 
     def turn(self, item, kind, key, preview=None):
         """The owner's turn at a review. One mail per version, with the exact clicks."""

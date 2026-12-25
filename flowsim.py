@@ -424,6 +424,8 @@ class SimEnv:
                 w["mails"].append({"subject": subject, "text": text, "html": html, "key": key})
 
         def rouse(text):
+            if "rouse" in world.read()["down"]:
+                raise RuntimeError("Claude task not started: 429")
             with world.open() as w:
                 w["log"].append("rouse " + text)
 

@@ -239,7 +239,7 @@ def decisions(comments, ticket, owner, app):
 STATUS = "<!-- stds:status v=2 -->"
 
 
-def status(waiting, rows, faults):
+def status(waiting, rows, faults, unheard=()):
     """Generated from the flow. Nobody edits it and nothing reads it back."""
     mine = [f"#{r['issue']}" for r in rows if r["ticket"] or r["state"] in ("等 Ifan", "等先審")]
     lines = [
@@ -251,6 +251,8 @@ def status(waiting, rows, faults):
     ]
     if faults:
         lines.append(f"- 有 {faults} 項步驟正在重試，細節在主機的 `flowctl status`")
+    if unheard:
+        lines.append(f"- 叫醒 Claude 失敗：{'、'.join(unheard)}。請自己把信貼到 Claude 專案討論")
     lines += ["", "| 單 | 狀態 | 原因 | PR | 待答 ticket |", "|---|---|---|---|---|"]
     for r in rows:
         pr = f"#{r['pr']}" if r["pr"] else ""
