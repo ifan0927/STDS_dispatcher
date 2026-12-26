@@ -1,6 +1,10 @@
 # 舊版 Q：安裝與操作
 
+[English](operations.md) · 繁體中文
+
 > 這是舊版的說明，只供查閱。正式的 STDS 已改用流程 2.1，請看[派工流程 2.1](flow.zh-TW.md)。兩版不可同時派工，不要照這份文件啟用舊版。
+>
+> 以這份繁體中文版為準。修改時，請在同一個 PR 更新英文版。
 
 這個套件安裝在執行 agent 的主機，使用 Python 3.12 標準函式庫、Git、GitHub CLI、Paseo 與 systemd。每分鐘讀一次 GitHub，從已核准的單中選一張，啟動或續接 coordinator。所有工作共用同一份 checkout。
 
@@ -10,7 +14,7 @@ coordinator 的行為規則在 [STDS PR #121](https://github.com/ifan0927/STDS/p
 
 先確認沒有舊版 dispatcher、手動 coordinator 或其他程序正在使用 checkout。以原本執行 Paseo 的使用者操作。使用者必須能透過 systemd 使用者管理器執行服務，登出後要繼續運作時需已啟用 linger。預覽需要現有 STDS 開發環境及 Docker。
 
-請核對 GitHub CLI 和 Git 的認證均使用 ifan0927-bot。程式驗證 gh 帳號與 origin 讀寫網址。Git 的憑證助手由主機管理，沿用既有的 gh auth setup-git。不要把任何 token 複製到設定檔或命令列。
+請核對 GitHub CLI 和 Git 的認證均使用機器帳號。程式驗證 gh 帳號與 origin 讀寫網址。Git 的憑證助手由主機管理，沿用既有的 gh auth setup-git。不要把任何 token 複製到設定檔或命令列。
 
 解壓後在套件目錄執行以下命令。
 
@@ -36,7 +40,7 @@ loginctl show-user "$USER" -p Linger
 
 ### 只試一張單
 
-在 config.toml 將原本的 `allowlist = []` 改為例如 `allowlist = [97]`。空陣列代表不限制單號。只限制新取單，掛起的 run 仍會續做。這項限制不會核准 issue，仍需由擁有者或規劃端以 ifan0927 身分加上 ready，並滿足所有相依。若要一起跑 #97 與 #99，須將兩張都納入允許清單，且兩張都要個別核准。
+在 config.toml 將原本的 `allowlist = []` 改為例如 `allowlist = [97]`。空陣列代表不限制單號。只限制新取單，掛起的 run 仍會續做。這項限制不會核准 issue，仍需由擁有者或規劃端以擁有者帳號加上 ready，並滿足所有相依。若要一起跑 #97 與 #99，須將兩張都納入允許清單，且兩張都要個別核准。
 
 確認試跑範圍之後，下列命令會啟動真實派工，之後可能推工作分支、改派工 label、張貼問題、啟動及續接 agent、將符合條件的草稿 PR 轉為可審閱。
 
