@@ -113,6 +113,37 @@ def started(item):
     return bool(item["run"]) or item["phase"] in ("running", "analysing", "gate", "ci", "review")
 
 
+def kept(facts):
+    """What an agent still keeps, in words. An implementation host of an older version sends nothing."""
+    if not facts:
+        return ""
+    rows = [
+        f"PID {pid} {name}" + ("" if used else "（空的，沒有程式在跑）")
+        for pid, name, used in facts["terminals"]
+    ]
+    if facts["questions"]:
+        rows.insert(0, f"{facts['questions']} 個提問在等回答")
+    if facts["background"]:
+        rows.append(f"{facts['background']} 個背景程序")
+    elif facts["waiting"]:
+        rows.append(f"在等 {facts['waiting']} 個 agent")
+    if facts["status"]:
+        rows.append(f"狀態 {facts['status']}")
+    return "，還留著：" + "、".join(rows)
+
+
+def unsafe(place):
+    """Why the checkout cannot change hands."""
+    if place.get("error"):
+        return "讀不到工作目錄"
+    rows = [
+        *(["git 操作做到一半"] if place["operation"] else []),
+        *(["有未提交的修改"] if not place["clean"] else []),
+        *(["有未推送的 commit"] if not place["pushed"] else []),
+    ]
+    return "、".join(rows) or "工作目錄不在這張單的分支"
+
+
 def display(item, waits):
     """One of eight states, with the current reason."""
     phase = item["phase"]
@@ -821,7 +852,9 @@ class Engine:
                  "unknown": r["status"] != "scored" or bool(lost), "version": None, "choice": choice},
             )  # fmt: skip
             brief = ev["ask"]["question"] if ev["type"] == "ask" else summary or title
-            more = impact.because(r)
+            # Only in the mail: the question itself is public.
+            more = [f"缺評原因（{v}）：{why}" for v, why in (r.get("why") or {}).items()]
+            more += impact.because(r)
             if keys:
                 more.append("已扣住：" + "、".join(f"#{target(k)}" for k in keys) + "，解除後才會繼續。")
             if not block:
@@ -1277,7 +1310,7 @@ class Engine:
                 waits = "、".join(self.waits(item)) if item["resume"] else ""
                 self.notice(
                     f"unsafe-{item['run']}-{item['turn']}", n, f"#{n} 的工作目錄無法交還",
-                    ["有未提交或未推送的內容。系統保留現場，清理後會自動繼續。",
+                    [f"原因：{unsafe(place)}。系統保留現場，清理後會自動繼續。",
                      *([f"#{n} 正在等：{waits}。工作目錄交還前，其他單也無法開始。"] if waits else [])],
                 )  # fmt: skip
                 self.need(item, "unsafe")
@@ -1327,17 +1360,19 @@ class Engine:
         item["busy_since"] = item["busy_since"] or self.now
         if self.now - item["busy_since"] < BUSY:
             return
-        n, left = item["n"], run.get("open")
-        who = (
-            "還沒結束的 agent：" + "、".join(f"`{x}`" for x in left)
-            if left
-            else f"不是 #{n} 開的 agent，可能是你自己在 STDS 工作目錄開的。"
-        )
+        n, facts = item["n"], run.get("left") or {}
+        left = list(dict.fromkeys([*(run.get("open") or []), *facts]))
+        who = [
+            f"還沒結束的{'主' if x == run['agent'] else '子'} agent：`{x}`" + kept(facts.get(x))
+            for x in left
+        ] or [f"不是 #{n} 開的 agent，可能是你自己在 STDS 工作目錄開的。"]
         self.notice(
             f"busy-{item['run']}-{item['turn']}", n, f"#{n} 已回報，但實作機還有工作沒結束",
-            ["已超過 10 分鐘。工作目錄還不能交還，所以不會開預覽，也不會派下一張。系統不會自動關掉任何東西。", who],
+            ["已超過 10 分鐘。工作目錄還不能交還，所以不會開預覽，也不會派下一張。系統不會自動關掉任何東西。", *who],
             steps=["在 Paseo 打開這個 agent，看它還留著什麼。",
                    "還在做事就不用處理，做完會自動繼續。",
+                   *(["有提問在等回答，就按 `Dismiss`。不要送出答案，那會讓它開始新的一輪。"]
+                     if any(x["questions"] for x in facts.values()) else []),
                    "只是忘了關，就請它結束自己開的終端機或程序，不要封存它。一分鐘內會自動接上。"],
         )  # fmt: skip
         self.need(item, "busy")

@@ -310,7 +310,16 @@ class SimPaseo:
         ]
 
     def quiet(self, run=None):
-        return not any(s["busy"] or s.get("open") for s in self.world.read()["sessions"].values())
+        rows = self.world.read()["sessions"].values()
+        return not any(s["busy"] or s.get("open") or s.get("asking") for s in rows)
+
+    def leftover(self, key, agent):
+        s = self.world.read()["sessions"][key]
+        facts = {
+            "status": "running" if s["busy"] else None, "background": s.get("open", 0), "waiting": s.get("open", 0),
+            "questions": s.get("asking", 0), "terminals": [[4242, "bash", False]] if s.get("shell") else [],
+        }  # fmt: skip
+        return facts if any(facts.values()) else None
 
     def only_empty_shells(self, key, agent):
         return bool(self.world.read()["sessions"][key].get("shell"))

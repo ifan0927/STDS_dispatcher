@@ -451,7 +451,7 @@ async def score(ctx, event, got, kept=None):
     # A model that answered, or failed, before the other ran out of quota is not asked again.
     if not kept or kept["version"] != version:
         kept = {"version": version, "sheets": {}, "failed": []}
-    sheets, failed = dict(kept["sheets"]), list(kept["failed"])
+    sheets, failed, why = dict(kept["sheets"]), list(kept["failed"]), dict(kept.get("why") or {})
     for vendor in impact.VENDORS:
         if vendor in sheets or vendor in failed:
             continue
@@ -459,13 +459,14 @@ async def score(ctx, event, got, kept=None):
             ctx, "score", vendor, prompt, impact.SCORE_SCHEMA, lambda s: impact.check_sheet(s, data)
         )
         if answer.get("quota"):
-            kept = {"version": version, "sheets": sheets, "failed": failed}
+            kept = {"version": version, "sheets": sheets, "failed": failed, "why": why}
             return {"event": event["key"], "n": event["n"], "status": "quota", "kept": kept}
         if "ok" in answer:
             sheets[vendor] = answer["ok"]
         else:
             failed.append(vendor)
-    return impact.combine(sheets, data, got["hard"], c)
+            why[vendor] = answer.get("bad")
+    return {**impact.combine(sheets, data, got["hard"], c), "why": why}
 
 
 @old_system.main()

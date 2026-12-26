@@ -222,6 +222,25 @@ class Paseo:
         )
         return receipt["status"]
 
+    def leftover(self, key, agent):
+        """What this session still keeps, as counts and process names. Never what was said or asked."""
+        background = agent.get("backgroundWork") or {}
+        status = agent.get("status")
+        questions = 0
+        if not agent.get("archivedAt"):
+            try:
+                questions = len(self._call("inspect", key, "--json").get("PendingPermissions") or [])
+            except (RuntimeError, TypeError, AttributeError):
+                pass  # an explanation must not make the whole look fail
+        facts = {
+            "status": None if status in _STOPPED else str(status),
+            "background": background.get("count") or background.get("runningCount") or 0,
+            "waiting": agent.get("waitingOn") or 0,
+            "questions": questions,
+            "terminals": [[pid, Path(argv[0]).name, used] for pid, argv, used in _terminals(key)],
+        }
+        return facts if any(facts.values()) else None
+
     def only_empty_shells(self, key, agent):
         """Whether a finished session keeps nothing but shells in which nothing runs. When in doubt, no."""
         count = (agent.get("backgroundWork") or {}).get("count")

@@ -5,6 +5,7 @@ import http.client
 import json
 import os
 import socket
+import subprocess
 import sys
 import time
 import tomllib
@@ -240,11 +241,28 @@ def watch(call):
     except (RuntimeError, OSError):
         pass
     if not stamp.exists() or time.time() - stamp.stat().st_mtime > 6 * 3600:
-        tell(
-            notice("watch", "派工流程沒有進展", ["已嘗試重新喚醒。", f"原因：{why}"], mail.HELP["watch"])
-        )
+        lines = ["已嘗試重新喚醒。", f"原因：{why}", *checks(call)]
+        tell(notice("watch", "派工流程沒有進展", lines, mail.HELP["watch"]))
         stamp.touch()
     raise RuntimeError(why)
+
+
+def checks(call):
+    """What the owner would look up on this host next. A failed look never holds the alarm back."""
+    rows = []
+    for unit in ("stds-flow", "stds-restate"):
+        try:
+            p = subprocess.run(
+                ["systemctl", "is-active", unit], capture_output=True, text=True, timeout=15
+            )
+            rows.append(f"服務 {unit}：{p.stdout.strip() or '不明'}")
+        except (OSError, subprocess.SubprocessError):
+            rows.append(f"服務 {unit}：查不到")
+    try:
+        rows += [f"檢查：{x}" for x in doctor(call).splitlines()]
+    except Exception as exc:
+        rows.append(f"檢查：做不完，{exc}"[:200])
+    return rows
 
 
 def beat():
