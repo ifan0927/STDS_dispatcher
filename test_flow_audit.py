@@ -801,10 +801,12 @@ class Second(Steps):
     def test_a23_a_model_that_failed_twice_stays_missing(self):
         self.issue(99)
         self.batch(99)
-        self.script(99, claude=[{"bad": "x"}, {"bad": "x"}, {}], codex=[{"quota": True}, {}])
+        self.script(99, claude=[{"bad": "x"}, {"bad": "登入過期"}, {}], codex=[{"quota": True}, {}])
         self.go()
         self.deliver(99)
         self.wait(99, "等 Ifan")
+        self.s.until(lambda: self.mails("缺評原因（claude）：登入過期"))
+        self.assertNotIn("登入過期", "".join(self.comments(99) + self.comments(900)))  # both are public
         self.assertEqual([x[1] for x in self.w.read()["asked"]].count("claude"), 2)
         self.assertIn("缺評：claude", self.comments(99)[0])
 

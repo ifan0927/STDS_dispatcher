@@ -600,16 +600,25 @@ def ssh(host, options=()):
             p = subprocess.run(args, input=json.dumps(data).encode(), capture_output=True, timeout=240)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"實作機 {op} 逾時") from None
-        return reply(op, p.returncode, p.stdout)
+        return reply(op, p.returncode, p.stdout, p.stderr)
 
     return call
 
 
-def reply(op, code, out):
+# Why SSH itself gave up. Only these words are passed on, the rest of its message holds the address.
+LOST = re.compile(
+    rb"timed out|refused|No route to host|unreachable|Permission denied|Host key verification failed"
+    rb"|Could not resolve|closed by|Connection reset"
+)
+
+
+def reply(op, code, out, err=b""):
     try:
         row = json.loads(out)
     except ValueError:
-        raise RuntimeError(f"實作機 {op} 沒有有效回應（{code}）") from None
+        why = LOST.search(err)
+        why = f"，SSH：{why[0].decode()}" if why else ""
+        raise RuntimeError(f"實作機 {op} 沒有有效回應（{code}{why}）") from None
     if code or not isinstance(row, dict) or "error" in row:
         raise RuntimeError(f"實作機 {op}：{row.get('error', code) if isinstance(row, dict) else code}")
     return row

@@ -512,6 +512,43 @@ class Use(Steps):
         self.s.until(lambda: self.turns("需要原型走查"))
         self.assertEqual(len(self.mails("還有工作沒結束")), 1)
 
+    def lingers(self, **left):
+        self.issue(98)
+        self.issue(99, "Resume-after: #98 merged", title="原型走查：頁面")
+        self.batch(99)
+        self.go()
+        self.checkpoint(99, "prototype")
+        with self.w.open() as w:
+            key = [k for k in w["sessions"] if k.startswith("imp")][-1]
+            w["sessions"][key].update(left)
+        self.s.until(lambda: self.mails("還有工作沒結束"), 200)
+        (m,) = self.mails("還有工作沒結束")
+        self.assertIn(key, m["text"])
+        return m["text"]
+
+    def test_the_alarm_names_an_empty_shell(self):
+        text = self.lingers(open=1, shell=True)
+        self.assertIn("PID 4242 bash（空的，沒有程式在跑）", text)
+        self.assertNotIn("Dismiss", text)
+
+    def test_the_alarm_names_an_open_question(self):
+        text = self.lingers(asking=1)
+        self.assertIn("1 個提問在等回答", text)
+        self.assertIn("Dismiss", text)
+        self.assertNotIn("可能是你自己", text)
+
+    def test_an_older_implementation_host_still_gets_its_alarm(self):
+        inspect = agent.Agent.inspect
+
+        def old(a):
+            got = inspect(a)
+            for r in got["runs"].values():
+                r.pop("left", None)
+            return got
+
+        with patch.object(agent.Agent, "inspect", old):
+            self.assertNotIn("還留著：", self.lingers(open=1))
+
     def later(self, hours):
         """Jump instead of taking every look on the way."""
         self.skip(hours * 3600)
@@ -934,7 +971,8 @@ class Heartbeat(unittest.TestCase):
     def test_the_end_of_a_standstill_is_mailed_once(self):
         self.answer = [MagicMock(), MagicMock()]
         box = MagicMock()
-        with patch.object(ctl, "direct", return_value=box):
+        state = Mock(return_value=Mock(stdout="failed\n"))
+        with patch.object(ctl, "direct", return_value=box), patch.object(ctl.subprocess, "run", state):
             with tempfile.TemporaryDirectory() as folder, patch.object(ctl, "beat"):
                 with patch.dict(os.environ, STATE_DIRECTORY=folder):
                     now = int(time.time())
@@ -950,10 +988,20 @@ class Heartbeat(unittest.TestCase):
                     s["last_ok"] = now
                     ctl.watch(lambda *_: s)
                     ctl.watch(lambda *_: s)
+        lines = "\n".join(box.send_mail.call_args_list[0][0][3])
+        self.assertIn("服務 stds-flow：failed", lines)
+        self.assertIn("檢查：正常　實作機", lines)
         self.assertEqual(
             [x[0][2] for x in box.send_mail.call_args_list],
             ["派工流程沒有進展", "已恢復：派工流程有進展了"],
         )
+
+    def test_checks_that_break_do_not_hold_the_alarm_back(self):
+        with (
+            patch.object(ctl.subprocess, "run", side_effect=OSError),
+            patch.object(ctl, "doctor", side_effect=RuntimeError("壞了")),
+        ):
+            self.assertEqual(ctl.checks(None)[-1], "檢查：做不完，壞了")
 
     def test_a_failed_beat_does_not_show_its_address(self):
         self.answer = OSError("https://beat.test/secret-id")

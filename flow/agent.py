@@ -289,11 +289,21 @@ class Agent:
                 row["open"] = [k for k in mine if k in agents and open_work(agents[k])]
             runs[key] = row
             self._baseline(r, snap, place, quiet)
+        self._explain(runs, agents)
         pv = None
         if self.s["preview"]:
             r = self.s["runs"][self.s["preview"]["run"]]
             pv = {**self.s["preview"], "status": self.preview.status(r)}
         return {"now": self.now, "quiet": quiet, "checkout": place, "runs": runs, "preview": pv}
+
+    def _explain(self, runs, agents):
+        """Say what the last turn left behind. Only its sessions are asked, and only once nobody works."""
+        if not agents or not runs or any(r["phase"] not in ("reported", "idle") for r in runs.values()):
+            return
+        last = max(runs.values(), key=lambda r: r["sent"] or 0)
+        mine = [last["agent"], *sorted(self._below(agents, last["agent"]))]
+        left = {k: self.paseo.leftover(k, agents[k]) for k in mine if k in agents}
+        last["left"] = {k: v for k, v in left.items() if v}
 
     def _pushed(self, snap):
         """This commit is on GitHub. A branch that later moved ahead there still contains it."""

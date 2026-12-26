@@ -574,6 +574,7 @@ class Flow(Acceptance):
             a.report(r["id"], "pr", pr=pr, findings=[], reviewer=reviewer)
         self.stop(99)
         self.s.until(lambda: self.mails("工作目錄無法交還"))
+        self.assertIn("原因：有未推送的 commit。", self.mails("工作目錄無法交還")[0]["text"])
         self.assertEqual(self.started(127), 0)
         with self.w.open() as w:
             w["pushed"] = True

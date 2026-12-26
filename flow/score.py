@@ -72,7 +72,12 @@ def run(args, prompt, folder):
 
 
 def failed(text):
-    return {"quota": True} if QUOTA.search(text) else {"bad": "模型執行失敗"}
+    if QUOTA.search(text):
+        return {"quota": True}
+    # The end of the output says why. Anything long enough to be a key is left out.
+    last = " / ".join([x.strip() for x in text.splitlines() if x.strip()][-2:])
+    last = re.sub(r"[A-Za-z0-9_+/=.-]{32,}", "…", last)[-200:]
+    return {"bad": "模型執行失敗" + (f"：{last}" if last else "")}
 
 
 def main():

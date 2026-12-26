@@ -326,6 +326,23 @@ class PaseoTests(unittest.TestCase):
         self.left(["bash", "-c", "sleep 60; true"])
         self.assertFalse(self.empty(1))
 
+    def left_by(self, inspection, **extra):
+        with patch.object(self.client, "_call", side_effect=[inspection]):
+            return self.client.leftover(CHILD, row(CHILD, **extra))
+
+    @unittest.skipUnless(Path("/proc/self/environ").exists(), "needs /proc")
+    def test_what_is_left_is_named_without_its_content(self):
+        nothing = {"PendingPermissions": []}
+        self.assertIsNone(self.left_by(nothing))
+        got = self.left_by({"PendingPermissions": [{"question": "private data"}]})
+        self.assertEqual((got["questions"], got["terminals"]), (1, []))
+        self.assertNotIn("private data", str(got))
+        self.left(["bash", "--norc", "--noprofile"])
+        got = self.left_by(nothing, backgroundWork={"count": 1}, waitingOn=1)
+        self.assertEqual([x[1:] for x in got["terminals"]], [["bash", False]])
+        # A look that fails leaves out the questions and nothing else.
+        self.assertEqual(self.left_by(RuntimeError("down"), waitingOn=1)["waiting"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

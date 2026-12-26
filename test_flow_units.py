@@ -421,6 +421,12 @@ class Host(unittest.TestCase):
         for code, out in ((0, b""), (1, b'{"error":"x"}'), (0, b"[]"), (255, b"{}")):
             with self.assertRaises(RuntimeError):
                 reply("inspect", code, out)
+        with self.assertRaises(RuntimeError) as e:
+            reply(
+                "inspect", 255, b"", b"ssh: connect to host secret.example port 22: Connection timed out"
+            )
+        self.assertIn("SSH：timed out", str(e.exception))
+        self.assertNotIn("secret.example", str(e.exception))
 
 
 class Transport(unittest.TestCase):
@@ -496,7 +502,10 @@ class Runner(unittest.TestCase):
             ),
             {"quota": True},
         )
-        self.assertIn("bad", self.run_with("claude", "echo boom; exit 1"))
+        key = "sk-" + "a1" * 30
+        got = self.run_with("claude", f"echo first; echo; echo 'boom {key}'; exit 1")
+        self.assertEqual(got, {"bad": "模型執行失敗：first / boom …"})
+        self.assertEqual(self.run_with("claude", "exit 1"), {"bad": "模型執行失敗"})
         self.assertEqual(self.run_with("codex", out + """echo '{"a":1}' > "$f" """), {"ok": {"a": 1}})
         self.assertEqual(
             self.run_with("codex", 'echo "You\'ve hit your usage limit" >&2; exit 1'), {"quota": True}

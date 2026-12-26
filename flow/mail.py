@@ -19,14 +19,12 @@ ALARMS = {
 # What to do, for mails that have no steps of their own.
 HELP = {
     "offline": [
-        "在規劃機執行 `sudo flowctl doctor`，看「實作機」那一行的原因。",
-        "SSH 連不上，就看實作機有沒有開機、網路通不通。",
-        "SSH 正常，就在實作機執行 `paseo ls`。沒有回應就重新啟動 Paseo，流程會自己接上。",
+        "原因有寫 SSH，就看實作機有沒有開機、網路通不通。",
+        "沒有寫 SSH，就在實作機執行 `paseo ls`。沒有回應就重新啟動 Paseo，流程會自己接上。",
     ],
     "fault": [
         "先等幾分鐘，系統會一直重試，恢復時會再通知。",
-        "沒有恢復，就在規劃機執行 `sudo flowctl doctor`，看哪一行是「失敗」。",
-        "把這則通知和 `doctor` 的結果貼到 Claude 專案討論。",
+        "沒有恢復，就把這則通知貼到 Claude 專案討論。",
     ],
     "refused": [
         "在實作機執行 `~/.local/bin/stds-q doctor`，看哪一項不正常。",
@@ -48,8 +46,7 @@ HELP = {
         "看不出原因，就把這則通知貼到 Claude 專案討論。",
     ],
     "watch": [
-        "在規劃機執行 `sudo flowctl status`，看停在哪裡。",
-        "執行 `journalctl -u stds-flow --since '1 hour ago'`，把兩個結果貼到 Claude 專案討論。",
+        "把這則通知貼到 Claude 專案討論，裡面已經有檢查結果。",
     ],
     "batch": ["打開批次單，照下面的原因修正。", "改好後一分鐘內會自動重讀。"],
     "invalid": ["打開工作單，修正相依段的寫法。", "改好後一分鐘內會自動重讀。"],
