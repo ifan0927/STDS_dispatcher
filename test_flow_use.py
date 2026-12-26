@@ -237,6 +237,85 @@ class Use(Steps):
         self.settle(3)
         self.assertEqual(len(self.mails("已恢復")), 1)
 
+    # A flow that works but does nothing
+
+    @patch.object(rules, "STILL", 200)
+    def test_a_forgotten_pause_is_mailed_once_after_an_hour(self):
+        self.issue(99)
+        self.issue(100)
+        self.batch(99, 100)
+        self.go()
+        self.running(99)
+        self.s.request("control", {"op": "pause"})
+        self.approve(self.deliver(99), 99)
+        self.hours(0.04)
+        self.assertFalse(self.mails("派工停住"))
+        self.hours(0.1)
+        (m,) = self.mails("派工停住")
+        self.assertIn("停派原因：已暫停派工", m["text"])
+        self.assertIn("單 100：排隊中", m["text"])
+        self.assertTrue(m["alert"])
+
+    @patch.object(rules, "STILL", 200)
+    def test_waiting_for_the_owner_or_a_long_turn_is_not_a_standstill(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        self.hours(0.08)
+        pr = self.deliver(99)
+        self.green(pr)
+        self.s.until(lambda: self.turns("需要最終審查與合併"))
+        self.hours(0.08)
+        self.assertFalse(self.mails("派工停住"))
+
+    @patch.object(rules, "STILL", 200)
+    def test_checks_that_never_end_are_a_standstill(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.deliver(99)
+        self.hours(0.08)
+        self.assertIn("等 CI", self.mails("派工停住")[0]["text"])
+
+    def test_a_mail_arrives_after_a_long_outage(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        with self.w.open() as w:
+            w["down"] = ["mail"]
+        self.question(99)
+        self.hours(0.1)
+        self.assertFalse(self.mails())
+        with self.w.open() as w:
+            w["down"] = []
+        self.s.until(lambda: self.mails("同名怎麼比"), 60)
+        self.settle(20)
+        self.assertEqual(len(self.mails("同名怎麼比")), 1)
+        self.assertFalse(self.status()["faults"])
+
+    def test_the_offline_mail_names_the_cause(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        with self.w.open() as w:
+            w["down"] = ["ssh"]
+        self.s.until(lambda: self.mails("連不到實作機"), 200)
+        self.assertIn("原因：simulated outage: ssh", self.mails("連不到實作機")[0]["text"])
+
+    def test_waiting_for_quota_assigns_once(self):
+        self.issue(99)
+        self.batch(99)
+        self.script(99, claude=[{"quota": True}], codex=[{}])
+        self.go()
+        self.deliver(99)
+        with patch.object(rules, "QUOTA_RETRY", 30), patch.object(rules, "QUOTA_NOTICE", 120):
+            self.hours(0.1)
+        self.assertEqual(len(self.mails("等額度超過 1 小時")), 1)
+        self.assertEqual(len([x for x in self.log("assign") if x.startswith("assign 99")]), 1)
+
     def test_normal_work_and_reviews_do_not_start_the_planner(self):
         self.issue(99, level=HARD)
         self.batch(99)

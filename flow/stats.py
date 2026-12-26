@@ -43,7 +43,7 @@ GUARD = {
     "impact-missing": "有一家評不出來",
     "impact-unclear": "材料不足以判斷影響",
     "quota-wait": "額度用盡，延後重評",
-    "quota": "等額度超過 6 小時",
+    "quota": "等額度超過 1 小時",
     "stuck": "影響分析沒有結果",
     "resume-missing": "漏報，提醒一次",
     "resume-errored": "agent 回合出錯，續派",
@@ -66,6 +66,7 @@ GUARD = {
     "long": "同一輪超過 2 小時沒有回報",
     "refused": "實作機連續拒絕開工",
     "fault": "同一步驟連續失敗",
+    "still": "有批次但沒人在做、也沒在等 Ifan，超過 1 小時",
     "back": "故障恢復，已通知",
 }
 USE = {

@@ -255,7 +255,7 @@ async def concluded(ctx: ObjectContext, result: dict) -> None:
 
 @project.handler()
 async def notice(ctx: ObjectContext, m: dict) -> None:
-    """One mail. The assignment already happened, so a mail that never leaves loses nothing."""
+    """One mail. The assignment does not wait for it."""
     try:
         await step(
             ctx,
@@ -274,9 +274,9 @@ async def notice(ctx: ObjectContext, m: dict) -> None:
             "error": str(exc)[:300],
         }
         ctx.set("project", p)
-        if m["attempt"] < 10:
-            again = timedelta(seconds=env.interval * 5)
-            ctx.object_send(notice, KEY, {**m, "attempt": m["attempt"] + 1}, send_delay=again)
+        # Without end: after a long outage every mail still arrives. The heartbeat stays silent until then.
+        again = timedelta(seconds=env.interval * 5)
+        ctx.object_send(notice, KEY, {**m, "attempt": m["attempt"] + 1}, send_delay=again)
 
 
 @project.handler()

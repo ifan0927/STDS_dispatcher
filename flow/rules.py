@@ -17,7 +17,7 @@ IDLE_GRACE = 60
 CI_TIMEOUT = 1800
 MAX_REPAIRS = 3
 QUOTA_RETRY = 900
-QUOTA_NOTICE = 6 * 3600
+QUOTA_NOTICE = 3600
 PREVIEW_LIMIT = 7200
 PREVIEW_YIELD = 1800
 STUCK = 2400
@@ -26,6 +26,7 @@ CALL_LIMIT = 300
 BUSY = 600
 LONG = 7200
 OFFLINE = 600
+STILL = 3600
 PRIORITY = {
     "missing": 1,
     "errored": 1,
@@ -86,6 +87,7 @@ def project():
         "last_tick": 0,
         "last_ok": 0,
         "offline": None,
+        "still": None,  # since when an open batch has neither work nor a question for the owner
         "recovering": None,
         "tick_error": None,
         "views": {},
@@ -197,6 +199,7 @@ class Engine:
         self.reachable()
         for n in sorted(self.items):
             await self.guard(f"assign #{n}", self.assignment, self.items[n])
+        self.standstill()
         for m in self.mail:
             await self.fx("mail", **m)
             if self.wakes(m["key"]):
@@ -219,8 +222,27 @@ class Engine:
             self.notice(
                 f"offline-{self.p['offline']}", None, "連不到實作機",
                 ["已超過 10 分鐘。實作中的工作不受影響，但不會派新工作。",
-                 f"從什麼時候：{clock(self.p['offline'])}"],
+                 f"從什麼時候：{clock(self.p['offline'])}", f"原因：{self.f.get('agent_error') or '不明'}"],
             )  # fmt: skip
+
+    def standstill(self):
+        """Every look succeeds, yet nobody works and nobody was asked. The reason does not matter here: a
+        forgotten pause, a dependency outside the batch or checks that never end all look like this."""
+        items = [i for i in self.items.values() if i["phase"] not in TERMINAL]
+        busy = any(i["phase"] in ("running", "analysing") or i["assigned"] for i in items)
+        if not self.f["batches"] or busy or self.p["offline"] or self.p["preview"]:
+            self.p["still"] = None
+            return
+        self.p["still"] = self.p["still"] or self.now
+        if self.now - self.p["still"] < STILL:
+            return
+        rows = [r for r in self.board()["issues"] if r["issue"] in {i["n"] for i in items}]
+        self.notice(
+            f"still-{self.p['still']}", None, "派工停住超過 1 小時",
+            ["沒有單在做，也沒有在等你回覆。", f"從什麼時候：{clock(self.p['still'])}",
+             f"停派原因：{self.free() or '沒有可派的單'}",
+             *[f"單 {r['issue']}：{r['state']}" + (f"，{r['reason']}" if r["reason"] else "") for r in rows]],
+        )  # fmt: skip
 
     def board(self):
         """What a status query shows. GitHub titles and links are looked up by number, not copied."""
@@ -982,11 +1004,14 @@ class Engine:
         if item["settle"]:
             return await self.finish(item)
         if item["result"]:
-            return await self.conclude(item)
+            await self.conclude(item)
+            if item["phase"] != "analysing" or not item["quota_since"]:
+                return
+        # Also right after another refused attempt, or the owner would be taken off and put on again each time.
         if item["quota_since"]:
             if self.now - item["quota_since"] >= QUOTA_NOTICE:
                 self.notice(
-                    f"quota-{key}", n, f"#{n} 的影響分析等額度超過 6 小時",
+                    f"quota-{key}", n, f"#{n} 的影響分析等額度超過 1 小時",
                     ["額度恢復後會自動重評。期間不派新工作。"],
                 )  # fmt: skip
                 self.need(item, "quota")

@@ -130,6 +130,7 @@ class Facts:
         self.gh, self.call, self.view, self.now = gh, call, view, now
         self.items = {int(n): i for n, i in view["items"].items()}
         self.proofs = {}
+        self.agent_error = None
 
     def read(self):
         gh = self.gh
@@ -169,6 +170,7 @@ class Facts:
             "prs": prs,
             "decisions": self.decisions(issues),
             "agent": agent,
+            "agent_error": self.agent_error,
             "reports": reports,
         }
 
@@ -345,6 +347,7 @@ class Facts:
             return self.call("inspect", {}), self.call("collect", {})["reports"]
         except RuntimeError as exc:
             log.warning("%s", exc)
+            self.agent_error = str(exc)[:300]
             return None, []
 
 
