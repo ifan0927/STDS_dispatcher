@@ -11,6 +11,8 @@ import tomllib
 import urllib.request
 from pathlib import Path
 
+from flow import mail
+
 CONFIG = os.environ.get("STDS_CONTROL_CONFIG", "/etc/stds-flow/control.toml")
 STALE = 300
 
@@ -183,6 +185,10 @@ def watch(call):
     except (RuntimeError, OSError) as exc:
         why = str(exc)
     if not why:
+        if stamp.exists() and late <= STALE:
+            direct().send_mail(
+                f"back-watch-{int(time.time())}", None, mail.OVER + "派工流程有進展了", ["不用處理，流程會自己繼續。"]
+            )  # fmt: skip
         stamp.unlink(missing_ok=True)
         if any(name.startswith("mail ") for name in s["faults"]):
             raise RuntimeError("信件寄不出去，不送心跳")  # the outside service then speaks up instead
@@ -197,7 +203,8 @@ def watch(call):
             f"watch-{int(time.time())}",
             None,
             "派工流程沒有進展",
-            [why, "已嘗試重新喚醒。請執行 flowctl status。"],
+            ["已嘗試重新喚醒。", f"原因：{why}"],
+            mail.HELP["watch"],
         )
         stamp.touch()
     raise RuntimeError(why)

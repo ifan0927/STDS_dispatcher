@@ -21,6 +21,8 @@ tls = "ssl"              # ssl, starttls or none
 user = "sender@example.com"
 from = "sender@example.com"
 to = "owner@example.com"
+# Optional. Alarms go here instead: something broke and it is not a question for the owner.
+# alert_to = "alerts@example.com"
 
 [preview]
 # The address in the walkthrough mail. The implementation host serves port 4200 to the tailnet only:

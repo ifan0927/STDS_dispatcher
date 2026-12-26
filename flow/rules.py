@@ -49,6 +49,16 @@ WAKES = {
     "ask": "提問", "busy": "交件後還有工作沒結束", "unsafe": "工作目錄無法交還", "refused": "無法開始",
     "offline": "連不到實作機", "fault": "步驟連續失敗",
 }  # fmt: skip
+# Names of the steps of one round, for people.
+STEPS = {
+    "batches": "讀取批次單", "versions": "檢查工作單版本", "decisions": "套用決議", "reports": "讀取回報",
+    "holds": "補回扣住", "checkout": "交還工作目錄",
+    "preview": "原型預覽", "dispatch": "派下一張單", "view": "更新目前狀態", "close": "關閉批次單",
+}  # fmt: skip
+
+
+def clock(at):
+    return datetime.fromtimestamp(at, TAIPEI).strftime("%m/%d %H:%M")
 
 
 class StepFailed(Exception):
@@ -200,13 +210,16 @@ class Engine:
 
     def reachable(self):
         if self.f["agent"]:
+            if self.p["offline"]:
+                self.recovered(f"offline-{self.p['offline']}", "連得到實作機", self.p["offline"])
             self.p["offline"] = None
             return
         self.p["offline"] = self.p["offline"] or self.now
         if self.now - self.p["offline"] >= OFFLINE:
             self.notice(
                 f"offline-{self.p['offline']}", None, "連不到實作機",
-                ["已超過 10 分鐘。實作中的工作不受影響，但不會派新工作。"],
+                ["已超過 10 分鐘。實作中的工作不受影響，但不會派新工作。",
+                 f"從什麼時候：{clock(self.p['offline'])}"],
             )  # fmt: skip
 
     def board(self):
@@ -242,14 +255,19 @@ class Engine:
         """One failing issue or service must not stop the others."""
         try:
             await step(*args)
-            self.p["faults"].pop(name, None)
+            row = self.p["faults"].pop(name, None)
+            if row:
+                self.recovered(
+                    f"fault-{name}-{row['since']}", STEPS.get(name, name) + "正常了", row["since"]
+                )
         except StepFailed as exc:
             row = self.p["faults"].setdefault(name, {"since": self.now, "count": 0})
             row.update(count=row["count"] + 1, error=str(exc)[:300])
             if row["count"] == FAULTS:
                 self.notice(
-                    f"fault-{name}-{row['since']}", None, f"{name} 連續失敗",
-                    ["系統會繼續重試，沒有放行任何工作。", "原因：" + row["error"]],
+                    f"fault-{name}-{row['since']}", None, f"{STEPS.get(name, name)}連續失敗",
+                    ["系統會繼續重試，沒有放行任何工作。", f"從什麼時候：{clock(row['since'])}",
+                     f"步驟：{name}", "原因：" + row["error"]],
                 )  # fmt: skip
 
     def notice(self, key, n, subject, lines, legacy=False, steps=()):
@@ -265,8 +283,20 @@ class Engine:
             if self.wakes(key) and kind != "ask":
                 lines = [*lines, "Claude 會收到通知並追查，不用貼這封信。"]
             self.mail.append(
-                {"key": key, "n": n, "subject": subject, "lines": lines, "legacy": legacy, "steps": list(steps)}
+                {"key": key, "n": n, "subject": subject, "lines": lines, "legacy": legacy,
+                 "steps": list(steps or mail.HELP.get(kind, ()))}
             )  # fmt: skip
+
+    def recovered(self, key, what, since):
+        """Only for a fault that was reported. Nobody needs to hear the end of something they never saw."""
+        if key in self.p["notices"]:
+            minutes = max(1, (self.now - since) // 60)
+            self.notice(
+                f"back-{key}",
+                None,
+                mail.OVER + what,
+                ["不用處理，流程會自己繼續。", f"停了多久：{minutes} 分鐘"],
+            )
 
     def wakes(self, key):
         return bool(self.f.get("wakes")) and key.partition("-")[0] in WAKES
@@ -1480,7 +1510,9 @@ class Engine:
             # Certain that nothing happened. The next attempt passes every check again.
             self.withdraw(item, "實作機尚未就緒：" + got["refused"])
             return
-        self.p["faults"].pop(f"launch #{item['n']}", None)
+        row = self.p["faults"].pop(f"launch #{item['n']}", None)
+        if row:
+            self.recovered(f"refused-{item['n']}-{row['since']}", f"#{item['n']} 已經開始", row["since"])
         if got.get("unsure"):
             # The call stays until the question is on GitHub. Asking again sends nothing twice.
             await self.ask(

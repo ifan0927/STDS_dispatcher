@@ -218,9 +218,24 @@ class Use(Steps):
         with patch.object(rules.Engine, "reports", side_effect=rules.StepFailed("secret-detail")):
             self.s.until(lambda: self.log("rouse"), 60)
         (line,) = self.log("rouse")
-        self.assertIn("event: fault\nsubject: reports 連續失敗\n", line)
+        self.assertIn("event: fault\nsubject: 讀取回報連續失敗\n", line)
         self.assertNotIn("secret-detail", line)
         self.assertNotIn("None", line)
+
+    def test_only_a_reported_fault_says_when_it_is_over(self):
+        self.issue(99)
+        self.batch(99)
+        self.go()
+        self.running(99)
+        with patch.object(rules.Engine, "reports", side_effect=rules.StepFailed("x")):
+            self.settle(2)
+        self.settle(3)
+        self.assertFalse(self.mails("已恢復"))
+        with patch.object(rules.Engine, "reports", side_effect=rules.StepFailed("x")):
+            self.s.until(lambda: self.mails("讀取回報連續失敗"), 60)
+        self.s.until(lambda: self.mails("已恢復：讀取回報正常了"))
+        self.settle(3)
+        self.assertEqual(len(self.mails("已恢復")), 1)
 
     def test_normal_work_and_reviews_do_not_start_the_planner(self):
         self.issue(99, level=HARD)
@@ -836,6 +851,30 @@ class Heartbeat(unittest.TestCase):
         self.assertEqual(self.watch(last_ok=int(time.time()) - 900)[0], 0)
         self.assertEqual(self.watch(faults={"mail ask-1": {}})[0], 0)
 
+    def test_the_end_of_a_standstill_is_mailed_once(self):
+        self.answer = [MagicMock(), MagicMock()]
+        box = MagicMock()
+        with patch.object(ctl, "direct", return_value=box):
+            with tempfile.TemporaryDirectory() as folder, patch.object(ctl, "beat"):
+                with patch.dict(os.environ, STATE_DIRECTORY=folder):
+                    now = int(time.time())
+                    s = {
+                        "last_ok": now - 900,
+                        "last_tick": 1,
+                        "tick_error": None,
+                        "recovering": None,
+                        "faults": {},
+                    }
+                    with self.assertRaises(RuntimeError):
+                        ctl.watch(lambda *_: s)
+                    s["last_ok"] = now
+                    ctl.watch(lambda *_: s)
+                    ctl.watch(lambda *_: s)
+        self.assertEqual(
+            [x[0][2] for x in box.send_mail.call_args_list],
+            ["派工流程沒有進展", "已恢復：派工流程有進展了"],
+        )
+
     def test_a_failed_beat_does_not_show_its_address(self):
         self.answer = OSError("https://beat.test/secret-id")
         count, error = self.watch()
@@ -853,7 +892,49 @@ class Mail(unittest.TestCase):
         self.assertIn("#5 &lt;b&gt;", html)
         self.assertIn(">/tests-ok</code>", html)
         self.assertIn('href="https://a.test/x?a=1&amp;b=2"', html)
-        self.assertIn("<b>問題</b>：", html)
+        self.assertIn(">問題</td>", html)
+
+    def test_alarms_and_requests_look_different_and_go_to_their_own_mailbox(self):
+        sent = []
+        h = hub.Hub(None, None, lambda *a: sent.append(a))
+        h.send_mail("offline-1", None, "連不到實作機", ["原因：timed out"], ["看 `paseo ls`"])
+        h.send_mail(
+            "ask-1", 5, "#5 需要你決定：排序", ["影響 5 分（閾值 4）"], mail.ask("https://a.test")
+        )
+        self.assertEqual(
+            [(x[0], x[-1]) for x in sent],
+            [("[STDS 警報] 連不到實作機", True), ("[STDS] #5 需要你決定：排序", False)],
+        )
+        self.assertNotEqual(*("#b42318" in x[2] for x in sent))
+        c = {"host": "h", "port": 1, "tls": "none", "from": "f@a.test", "to": "to@a.test"}
+        for extra, alert, to in (
+            ({"alert_to": "alert@a.test"}, True, "alert@a.test"),
+            ({"alert_to": "alert@a.test"}, False, "to@a.test"),
+            ({}, True, "to@a.test"),
+        ):
+            with patch.object(hub.smtplib, "SMTP") as server:
+                hub.smtp({**c, **extra})("s", "t", "<p>", "k", alert)
+            m = server.return_value.__enter__.return_value.send_message.call_args[0][0]
+            self.assertEqual(m["To"], to)
+
+    def test_facts_become_rows_and_addresses_become_buttons(self):
+        pull = f"{mail.LINK}/pull/7/files"
+        _, html = mail.render(
+            "#5 需要你決定：排序",
+            [f"打開 {pull}"],
+            ["規則明確性 2 分（Claude）：沒寫", "一句話，沒有欄位：真的"],
+            5,
+        )
+        self.assertIn(">規則明確性 2 分（Claude）</td>", html)
+        self.assertIn("一句話，沒有欄位：真的</p>", html)
+        self.assertIn(">打開 PR</a>", html)
+        self.assertIn(">PR #7</a>", html)
+        self.assertIn(">打開 #5</a>", html)
+
+    def test_every_alarm_says_what_to_do(self):
+        own = {"busy", "long"}  # their steps are written where they are found
+        silent = {"back", "alert"}  # nothing to do, and the job writes its own text
+        self.assertEqual(mail.ALARMS - own - silent, mail.ALARMS & mail.HELP.keys())
 
     def test_the_wake_call_hides_its_token_on_failure(self):
         call = hub.rouser("http://127.0.0.1:9/fire", "secret-token")

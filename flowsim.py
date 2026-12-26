@@ -425,11 +425,13 @@ class SimEnv:
         world = self.world = World(Path(folder, "world.json"))
         _, call = host(folder)
 
-        def mail(subject, text, html, key):
+        def mail(subject, text, html, key, alert=False):
             if "mail" in world.read()["down"]:
                 raise RuntimeError("simulated outage: mail")
             with world.open() as w:
-                w["mails"].append({"subject": subject, "text": text, "html": html, "key": key})
+                w["mails"].append(
+                    {"subject": subject, "text": text, "html": html, "key": key, "alert": alert}
+                )
 
         def rouse(text):
             if "rouse" in world.read()["down"]:

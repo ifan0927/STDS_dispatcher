@@ -485,7 +485,9 @@ class Hub:
         return self.call(op, data)
 
     def send_mail(self, key, n, subject, lines, steps=()):
-        self.mailer(f"[STDS] {subject}", *mail.render(subject, steps, lines, n), key)
+        alert = mail.alarm(key)
+        head = "[STDS 警報]" if alert else "[STDS]"
+        self.mailer(f"{head} {subject}", *mail.render(subject, steps, lines, n, alert), key, alert)
 
     # Material for one analysis
 
@@ -609,9 +611,10 @@ def reply(op, code, out):
 
 
 def smtp(c):
-    def send(subject, text, html, key):
+    def send(subject, text, html, key, alert=False):
         m = EmailMessage()
-        m["Subject"], m["From"], m["To"] = subject, c["from"], c["to"]
+        m["Subject"], m["From"] = subject, c["from"]
+        m["To"] = alert and c.get("alert_to") or c["to"]
         # A repeated step reuses the ID, so a duplicate is recognisable.
         m["Message-ID"] = f"<{spec.sha([REPO, key])[:32]}@{c['from'].partition('@')[2]}>"
         m.set_content(text)

@@ -67,7 +67,7 @@ $EDITOR ~/.config/stds-flow/agent.toml      # repo 改成演練用的 checkout
 先裝好 Node.js、age、rclone 與 Python 3.12，再以 root 執行 `bash deploy/planner/install.sh`。安裝後的狀態是暫停。
 
 1. **GitHub App**：Issues 讀寫，Pull requests、Actions、Contents 唯讀，不設 webhook，只安裝到目標 repo。私鑰放 `/etc/stds-flow/secrets/app-key.pem`，App ID 填入 `control.toml`。App 名稱要和 `environment` 的 `STDS_APP` 相同。
-2. **寄信**：密碼放 `/etc/stds-flow/secrets/smtp-password`，其餘填入 `control.toml`。
+2. **寄信**：密碼放 `/etc/stds-flow/secrets/smtp-password`，其餘填入 `control.toml`。想把警報寄到另一個信箱，就填 `alert_to`，沒填時全部寄到 `to`。
 3. **SSH**：公鑰由安裝程式印出。第一次連線請用另一個管道核對實作機的 host key，再寫入 `/var/lib/stds-ctl/.ssh/known_hosts`。程式不接受未知的 host key。
 4. **評分帳號**：分別執行 `sudo -u score-c -i /opt/stds-flow/models/bin/claude` 與 `sudo -u score-x -i /opt/stds-flow/models/bin/codex login` 登入。模型可在 `/etc/stds-score/claude.env`、`codex.env` 以 `SCORE_MODEL=` 指定。
 5. **舊系統**：把 `stds_old` 唯讀放到 `/srv/stds_old`，只給 `score-c` 讀取。沒有就刪掉 `control.toml` 的 `legacy`。結果只出現在信件，不進 GitHub，也不影響分數。
@@ -119,6 +119,15 @@ for v in claude codex; do sudo -u stds-ctl python3 -c 'import socket,sys; s=sock
 | `sudo flowctl wake` | 立刻看一次，不等下一分鐘 |
 
 輪到 Ifan 時一律寄信，標題寫要做的事，內文先列步驟：需要你決定、需要測試先審、需要原型走查、需要最終審查與合併。同時指派工作單，三種審查另外把 Ifan 掛成 PR 的 reviewer，改完再送審時會重掛。回覆沒有生效時（指令打錯、正式審查只留 Comment、先審按了 Approve）會寄信提醒。
+
+信分兩種，格式相同，都先寫你要做的事，再列事實：
+
+| 標題 | 顏色 | 內容 | 寄到 |
+|---|---|---|---|
+| `[STDS]` | 藍 | 輪到你回覆的事、批次單或工作單寫錯、每週摘要 | `to` |
+| `[STDS 警報]` | 紅 | 機器或流程出問題，例如連不到實作機、步驟連續失敗、工作超過 2 小時沒回報 | `alert_to` |
+
+實作端停下、缺評要由你決定，所以算第一種。連不到實作機、步驟連續失敗、連續無法開始、流程沒有進展，恢復時會再寄一封「已恢復」。
 
 **一張單一次只找 Ifan 一件事**：同一張單有提問還沒回答時，不寄審查信、不掛 reviewer、不開預覽，PR 維持草稿。回答後才輪到審查。想先看畫面再回答，用 `flowctl preview <單號>`。
 
