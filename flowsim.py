@@ -19,6 +19,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from flow.chat import Discord
 from target import APP, BOT, REPO
 
 ROOT = Path(__file__).resolve().parent
@@ -55,7 +56,7 @@ class World:
     @staticmethod
     def blank():
         return {
-            "serial": 1000, "issues": {}, "prs": {}, "mails": [], "log": [], "crash": None, "down": [],
+            "serial": 1000, "issues": {}, "prs": {}, "mails": [], "discord": None, "log": [], "crash": None, "down": [],
             "files": {"docs/deferred.md": "| D-044 | 同名判斷 |\n", "docs/rules/leasing.md": RULE},
             "branches": {"dev": "d" * 40}, "head": "dev", "dirty": False, "pushed": True,
             "sessions": {}, "scores": {}, "asked": [],
@@ -407,6 +408,32 @@ def sheet(prompt, scores=None, **extra):
     return {**base, **extra}
 
 
+class SimDiscord(Discord):
+    """A forum channel. posts[id] holds what was sent there, body by body."""
+
+    def __init__(self, world):
+        super().__init__("https://discord.test/secret", 42)
+        self.world = world
+
+    def _call(self, method, query, body=None):
+        thread = query.partition("thread_id=")[2]
+        with self.world.open() as w:
+            w["discord"] = w["discord"] or {}
+            if "discord" in w["down"]:
+                raise RuntimeError("Discord 沒有收下：500")
+            if thread and thread not in w["discord"]:
+                return None
+            if not thread:
+                w["serial"] += 1
+                thread = str(w["serial"])
+                w["discord"][thread] = {"name": body["thread_name"], "sent": []}
+            w["discord"][thread]["sent"].append(body)
+            lost = "discord-receipt" in w["down"]
+        if lost:
+            raise RuntimeError("Discord 沒有收下：TimeoutError")
+        return {"channel_id": thread}
+
+
 class SimEnv:
     interval, busy = 1, 0.2
     legacy = True
@@ -442,6 +469,8 @@ class SimEnv:
         self.rouse = rouse
         self.hub = Hub(SimGitHub(world, APP), call, mail)
         self.reader = Hub(SimGitHub(world, APP), call, mail)
+        if world.path.exists() and world.read()["discord"] is not None:
+            self.hub.chat = SimDiscord(world)
 
     async def score(self, vendor, prompt, schema):
         """Scripted answers: scores[issue][vendor] is a list used in order, the last one repeats."""

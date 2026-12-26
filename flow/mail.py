@@ -24,17 +24,17 @@ HELP = {
         "SSH 正常，就在實作機執行 `paseo ls`。沒有回應就重新啟動 Paseo，流程會自己接上。",
     ],
     "fault": [
-        "先等幾分鐘，系統會一直重試，恢復時會再寄信。",
+        "先等幾分鐘，系統會一直重試，恢復時會再通知。",
         "沒有恢復，就在規劃機執行 `sudo flowctl doctor`，看哪一行是「失敗」。",
-        "把這封信和 `doctor` 的結果貼到 Claude 專案討論。",
+        "把這則通知和 `doctor` 的結果貼到 Claude 專案討論。",
     ],
     "refused": [
         "在實作機執行 `~/.local/bin/stds-q doctor`，看哪一項不正常。",
-        "把這封信和結果貼到 Claude 專案討論。排除後會自動重試。",
+        "把這則通知和結果貼到 Claude 專案討論。排除後會自動重試。",
     ],
     "stuck": [
         "在規劃機執行 `journalctl -u stds-flow --since '1 hour ago'`，看評分失敗的原因。",
-        "把這封信和結果貼到 Claude 專案討論。",
+        "把這則通知和結果貼到 Claude 專案討論。",
     ],
     "quota": ["看 Claude 和 Codex 的額度何時恢復。", "恢復後會自動重評，不用做別的事。"],
     "unsafe": [
@@ -45,7 +45,7 @@ HELP = {
     "still": [
         "看「停派原因」。寫「已暫停派工」就在規劃機執行 `sudo flowctl unpause`。",
         "有單在等 CI，就打開它的 PR，看檢查是不是卡住了。",
-        "看不出原因，就把這封信貼到 Claude 專案討論。",
+        "看不出原因，就把這則通知貼到 Claude 專案討論。",
     ],
     "watch": [
         "在規劃機執行 `sudo flowctl status`，看停在哪裡。",
@@ -63,9 +63,9 @@ def alarm(key):
 
 def ask(url, choice=False, wakes=False):
     return [
-        "等 Claude 準備好建議再決定，不用貼這封信。批次單的「目前狀態」寫著叫醒失敗時才要貼到 Claude 專案討論。"
+        "等 Claude 準備好建議再決定，不用貼這則通知。批次單的「目前狀態」寫著叫醒失敗時才要貼到 Claude 專案討論。"
         if wakes
-        else "把這封信貼到 Claude 專案討論。",
+        else "把這則通知貼到 Claude 專案討論。",
         *(["決定 PR 照現況（`accept`）還是要修改（`revise`）。"] if choice else []),
         "決定後由 Claude 貼出決議，流程會自動繼續。",
         f"要自己回覆的話，格式寫在這則留言：{url}",
@@ -109,7 +109,7 @@ def turn(kind, pr, preview=None):
     ]
 
 
-def _name(url):
+def short(url):
     """A short name for an address of the target repo. Others are shown in full."""
     m = re.fullmatch(re.escape(LINK) + r"/(issues|pull)/(\d+)(/files)?(#issuecomment-\d+)?", url)
     if not m:
@@ -117,12 +117,19 @@ def _name(url):
     return f"#{m[2]} 的留言" if m[4] else f"PR #{m[2]}" if m[1] == "pull" else f"#{m[2]}"
 
 
+def linked(text):
+    """The same short names for a chat."""
+    return re.sub(
+        re.escape(LINK) + r"/[\w/#-]+", lambda m: f"[{short(m[0])}]({m[0]})", text, flags=re.ASCII
+    )
+
+
 def _inline(text):
     """Links and `code`, on text that is escaped piece by piece."""
     out = []
     for part in re.split(r"(https?://[^\s）)]+|`[^`]+`)", text):
         if part.startswith("http"):
-            out.append(f'<a href="{escape(part)}">{escape(_name(part))}</a>')
+            out.append(f'<a href="{escape(part)}">{escape(short(part))}</a>')
         elif len(part) > 2 and part.startswith("`"):
             out.append(
                 '<code style="background:#eceff3;padding:1px 6px;border-radius:4px;font-size:14px">'

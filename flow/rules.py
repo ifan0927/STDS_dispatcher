@@ -91,6 +91,7 @@ def project():
         "recovering": None,
         "tick_error": None,
         "views": {},
+        "posts": {},  # the Discord post of each issue. Without it the next message opens a new one
     }
 
 
@@ -303,9 +304,9 @@ class Engine:
             if kind not in ("ask", "turn"):
                 self.hit(kind)
             if self.wakes(key) and kind != "ask":
-                lines = [*lines, "Claude 會收到通知並追查，不用貼這封信。"]
+                lines = [*lines, "Claude 會收到通知並追查，不用貼這則通知。"]
             self.mail.append(
-                {"key": key, "n": n, "subject": subject, "lines": lines, "legacy": legacy,
+                {"key": key, "n": n, "title": (self.row(n) or {}).get("title"), "subject": subject, "lines": lines, "legacy": legacy,
                  "steps": list(steps or mail.HELP.get(kind, ()))}
             )  # fmt: skip
 

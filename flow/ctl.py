@@ -82,6 +82,7 @@ def main(argv):
     a.add_argument("--all", action="store_true", help="包含已結束的批次")
     for name, text in (
         ("pause", "停止派新工作"), ("unpause", "恢復派工"), ("wake", "立刻看一次"), ("dump", "完整流程資料"), ("stats", "各規則觸發次數與工作目錄占用時間"),
+        ("discord", "發一則測試到 Discord 的警報貼文，印出它的編號"),
         ("register", "向 Restate 註冊目前版本"), ("watch", "檢查輪詢是否停住"), ("doctor", "檢查所有連線"),
         ("rebuild", "流程資料遺失後，依 GitHub 粗略重建"),
     ):  # fmt: skip
@@ -124,6 +125,8 @@ def main(argv):
         return json.dumps(call("control", {"op": "clear-fault", "name": args.subject}))
     if args.op == "watch":
         return watch(call)
+    if args.op == "discord":
+        return discord()
     if args.op == "doctor":
         return doctor(call)
     if args.op == "rebuild":
@@ -144,8 +147,45 @@ def direct():
     return Env(CONFIG).hub
 
 
+def notice(key, subject, lines, steps=()):
+    return {
+        "key": f"{key}-{int(time.time())}",
+        "n": None,
+        "subject": subject,
+        "lines": lines,
+        "steps": steps,
+    }
+
+
+def tell(m):
+    """An alarm without Restate. Each way on its own, because either one is enough to be heard."""
+    hub, failed = direct(), []
+    ways = [lambda: hub.send_mail(m["key"], m["n"], m["subject"], m["lines"], m["steps"])]
+    if hub.chat:
+        ways.append(lambda: hub.chat.send(m))
+    for way in ways:
+        try:
+            way()
+        except Exception as exc:
+            failed.append(str(exc))
+    if len(failed) == len(ways):
+        raise RuntimeError("；".join(failed))
+
+
+def discord():
+    chat = direct().chat
+    if not chat:
+        raise RuntimeError("control.toml 沒有 [discord]")
+    _, post = chat.send(
+        notice("alert", "測試：之後的警報都會接在這裡", ["看到這則就表示設定成功，不用處理。"])
+    )
+    if post == chat.alarm_post:
+        return "已送出，接在原本的警報貼文。"
+    return f'已送出，開了新的警報貼文。請把這一行填進 control.toml 的 [discord]：\nalarm_post = "{post}"'
+
+
 def alert(call, subject, text):
-    """For jobs outside the flow. Three independent traces: status, the open batch issue, and mail."""
+    """For jobs outside the flow. Independent traces: status, the open batch issue, mail and Discord."""
     failed = []
 
     def attempt(name, action):
@@ -167,7 +207,10 @@ def alert(call, subject, text):
             hub.gh.assign(n, True)
 
     attempt("指派", assign)
-    attempt("信件", lambda: hub.send_mail(f"alert-{int(time.time())}", None, subject, [text]))
+    m = notice("alert", subject, [text])
+    attempt("信件", lambda: hub.send_mail(m["key"], None, subject, [text]))
+    if hub.chat:
+        attempt("Discord", lambda: hub.chat.send(m))
     if failed:
         raise RuntimeError("；".join(failed))
     return "sent"
@@ -186,9 +229,7 @@ def watch(call):
         why = str(exc)
     if not why:
         if stamp.exists() and late <= STALE:
-            direct().send_mail(
-                f"back-watch-{int(time.time())}", None, mail.OVER + "派工流程有進展了", ["不用處理，流程會自己繼續。"]
-            )  # fmt: skip
+            tell(notice("back-watch", mail.OVER + "派工流程有進展了", ["不用處理，流程會自己繼續。"]))
         stamp.unlink(missing_ok=True)
         if any(name.startswith("mail ") for name in s["faults"]):
             raise RuntimeError("信件寄不出去，不送心跳")  # the outside service then speaks up instead
@@ -199,12 +240,8 @@ def watch(call):
     except (RuntimeError, OSError):
         pass
     if not stamp.exists() or time.time() - stamp.stat().st_mtime > 6 * 3600:
-        direct().send_mail(
-            f"watch-{int(time.time())}",
-            None,
-            "派工流程沒有進展",
-            ["已嘗試重新喚醒。", f"原因：{why}"],
-            mail.HELP["watch"],
+        tell(
+            notice("watch", "派工流程沒有進展", ["已嘗試重新喚醒。", f"原因：{why}"], mail.HELP["watch"])
         )
         stamp.touch()
     raise RuntimeError(why)
@@ -237,6 +274,8 @@ def doctor(call):
     check("GitHub App", lambda: hub.gh.get("")["full_name"])
     check("帳號編號", _numbers)
     check("App 不能寫程式碼", lambda: _limited(hub.gh))
+    if hub.chat:
+        check("Discord", hub.chat.check)
     check("實作機", lambda: "安靜" if hub.call("inspect", {})["quiet"] else "有 agent 在工作")
     return "\n".join(rows)
 
