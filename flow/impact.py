@@ -121,6 +121,8 @@ def program_rules(event, members):
 
 # Model input and output
 
+# A file as people write it: with its folder, or a document at the top such as AGENTS.md.
+NAMED = re.compile(r"(?:[\w.-]+/)+[\w.-]+\.\w+|[\w-]+\.md\b", re.ASCII)
 _NUM = {"type": "integer", "enum": [0, 1, 2, 3]}
 _CELL = {
     "type": "object",
@@ -231,6 +233,8 @@ def check_sheet(sheet, data):
     _keys(sheet, *SCORE_SCHEMA["properties"])
     known = {n for n in data["issues"]} | {str(data["event"]["n"])}
     files = {f["path"] for f in data["files"]} | set(data["docs"])
+    # A question can come before there is a PR. The files that it or the issue names were provided too.
+    files |= set(NAMED.findall(json.dumps([data["event"], data["approved"]], ensure_ascii=False)))
     _keys(sheet["scores"], *AXES)
     out = {"scores": {}}
     for axis, cell in sheet["scores"].items():
