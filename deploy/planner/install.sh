@@ -6,7 +6,8 @@ cd "$(dirname "$0")/../.."
 [[ $(id -u) == 0 ]] || { echo 'Run as root' >&2; exit 1; }
 for tool in python3 npm openssl ssh age rclone; do command -v "$tool" >/dev/null || { echo "Missing: $tool" >&2; exit 1; }; done
 python3 -c 'import sys; assert sys.version_info >= (3, 12)'
-if systemctl is-active --quiet stds-flow && ! flowctl status --json | grep -q '"paused": true'; then
+# Read all of the status. grep -q would stop early, break the pipe and look like a flow that is not paused.
+if systemctl is-active --quiet stds-flow && ! flowctl status --json | grep '"paused": true' >/dev/null; then
   echo 'Run flowctl pause first.' >&2; exit 1
 fi
 
