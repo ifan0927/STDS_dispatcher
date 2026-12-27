@@ -96,6 +96,7 @@ def material(**event):
     return {
         "event": event, "issues": {"100": row, "98": {**row, "started": True}}, "commit": "c" * 40, "truncated": False,
         "files": [{"path": "backend/a.go", "patch": "+x"}], "docs": {"docs/rules/leasing.md": flowsim.RULE}, "sensitive_files": [],
+        "approved": {"issue": 99, "title": "t", "body": BODY, "decisions": []},
     }  # fmt: skip
 
 
@@ -204,6 +205,25 @@ class Impact(unittest.TestCase):
         ):
             with self.assertRaises((ValueError, KeyError)):
                 impact.check_sheet({**good, **change}, data)
+
+    def test_a_file_named_in_the_question_is_evidence(self):
+        named = "backend/internal/usecase/refused_test.go"
+        ask = {
+            "question": f"可以改嗎？見 AGENTS.md。{named}：斷言",
+            "evidence": f"{named}:21：`got.keys != 0`",
+        }
+        data = {**material(type="ask", ask=ask), "files": []}
+
+        def cite(text):
+            cell = {"score": 1, "evidence": text}
+            return impact.check_sheet(answer(data, scores={"clarity": 1}) | {
+                "scores": {**answer(data)["scores"], "clarity": cell}}, data)  # fmt: skip
+
+        for text in (f"{named} 斷言不留鍵", "AGENTS.md 要求先停下"):
+            self.assertEqual(cite(text)["scores"]["clarity"][1], text)
+        for text in ("backend/internal/usecase/other_test.go 斷言", "README.md 沒有寫", "got.keys 不同"):
+            with self.assertRaises(ValueError):
+                cite(text)
 
     def test_answers_need_the_same_verbatim_clause(self):
         clause = {"path": "docs/rules/leasing.md", "quote": "名稱比對不分大小寫"}
@@ -568,7 +588,7 @@ class Queue(unittest.IsolatedAsyncioTestCase):
 
         await asyncio.sleep(delay)
         data = {"event": {"key": str(n), "n": n, "type": "pr"}, "commit": "c", "issues": {}, "files": [],
-                "docs": {}, "sensitive_files": []}  # fmt: skip
+                "docs": {}, "approved": {}, "sensitive_files": []}  # fmt: skip
         return await service.score(
             Now(), data["event"], {"data": data, "settings": impact.DEFAULTS, "hard": []}
         )

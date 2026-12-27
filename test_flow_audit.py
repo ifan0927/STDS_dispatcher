@@ -810,6 +810,16 @@ class Second(Steps):
         self.assertEqual([x[1] for x in self.w.read()["asked"]].count("claude"), 2)
         self.assertIn("缺評：claude", self.comments(99)[0])
 
+    def test_a_question_about_a_file_is_scored_before_there_is_a_pr(self):
+        named = "backend/internal/usecase/refused_test.go"
+        self.issue(99)
+        self.batch(99)
+        self.both(99, scores={"clarity": 1}, evidence=f"{named} 斷言不留鍵")
+        self.go()
+        self.question(99, evidence=f"{named}:21")
+        self.wait(99, "等 Ifan")
+        self.assertNotIn("缺評", "".join(self.comments(99) + self.comments(900)))
+
     def test_a26_a_failed_draft_step_does_not_hide_a_new_version(self):
         self.issue(99)
         self.issue(100)

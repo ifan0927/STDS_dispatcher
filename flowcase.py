@@ -160,12 +160,12 @@ class Acceptance(unittest.TestCase):
         self.stop(n)
         return pr
 
-    def question(self, n):
+    def question(self, n, evidence="LEASE-001"):
         r = self.running(n)
         with self.w.open() as w:
             head = w["branches"][r["branch"]]
         data = dict(issue=n, run=r["id"], revision=head, kind="decision",
-                    question="同名怎麼比", evidence="LEASE-001", impact="驗收", suggested="不分大小寫")  # fmt: skip
+                    question="同名怎麼比", evidence=evidence, impact="驗收", suggested="不分大小寫")  # fmt: skip
         with self.s.agent() as a:
             a.report(r["id"], "ask", data=data)
         self.stop(n)
