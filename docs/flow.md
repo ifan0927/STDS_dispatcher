@@ -230,8 +230,12 @@ Optional. Create a scheduled task in Claude and give it an API trigger. Put its 
 | `refused` | The same issue repeatedly cannot start |
 | `offline` | The implementation host has been unreachable for more than 10 minutes |
 | `fault` | The same step keeps failing |
+| `tests` | Tests wait for the owner's early review |
+| `prototype` | A prototype waits for the owner's walkthrough |
 
-Early test reviews, walkthroughs and final reviews do not wake it. The message carries the event, batch, issue, PR, ticket, mail title and link, but none of the private content of the mail. Each matter wakes it once. A network failure or a service crash can cause a repeat, so the receiver must read GitHub again first.
+`tests` and `prototype` let Claude take a first look. Its opinion is advice only: you are notified right away as usual, and the flow accepts only your own answer. Each submission wakes it once, and again when the work is submitted anew after changes. Reopening a preview does not.
+
+Final reviews do not wake it. The message carries the event, batch, issue, PR, ticket, mail title and link, but none of the private content of the mail. Each matter wakes it once. A network failure or a service crash can cause a repeat, so the receiver must read GitHub again first.
 
 If waking fails, the current state on the batch issue and `flowctl status` show it until the matter is settled. The mail is sent as usual and the flow is not affected, but there is no automatic retry. Without `[wake]`, the mail asks you to paste it into Claude yourself.
 

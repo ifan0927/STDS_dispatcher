@@ -323,6 +323,7 @@ class Use(Steps):
         self.go()
         self.running(99)
         self.hours(0.3)
+        self.assertFalse(self.log("rouse"))
         pr = self.checkpoint(99, "tests")
         self.s.until(lambda: self.turns("需要測試先審"))
         self.review(pr, "COMMENTED", "/tests-ok")
@@ -331,7 +332,39 @@ class Use(Steps):
         self.s.until(lambda: self.turns("需要最終審查與合併"))
         self.hours(0.3)
         self.assertEqual(len(self.turns()), 2)
-        self.assertFalse(self.log("rouse"))
+        self.assertNotIn("初步看過", self.turns("需要最終審查與合併")[0]["text"])
+        self.assertEqual(len(self.log("rouse")), 1)  # for the tests, not for the final review
+
+    def test_every_submission_of_tests_starts_the_planner_once(self):
+        self.issue(99, level=HARD)
+        self.batch(99)
+        self.go()
+        pr = self.checkpoint(99, "tests")
+        self.s.until(lambda: self.log("rouse"))
+        self.hours(1)
+        (line,) = self.log("rouse")
+        self.assertIn(f"event: tests\nbatch: #900\nissue: #99\npr: #{pr}\nsubject: ", line)
+        (m,) = self.turns("需要測試先審")
+        self.assertIn("Claude 會先初步看過", m["text"])
+        self.review(pr, "CHANGES_REQUESTED", "改一下")
+        self.s.until(lambda: self.log("resume 99"))
+        self.checkpoint(99, "tests")
+        self.s.until(lambda: len(self.log("rouse")) == 2)
+        self.settle(5)
+        self.assertEqual(len(self.log("rouse")), 2)
+
+    def test_a_failed_first_look_shows_until_the_owner_answers(self):
+        with self.w.open() as w:
+            w["down"] = ["rouse"]
+        self.issue(99, level=HARD)
+        self.batch(99)
+        self.go()
+        pr = self.checkpoint(99, "tests")
+        self.s.until(lambda: "叫醒 Claude 失敗：#99 測試先審" in self.board_text())
+        self.settle(5)
+        self.assertIn("叫醒 Claude 失敗：#99 測試先審", self.board_text())
+        self.review(pr, "COMMENTED", "/tests-ok")
+        self.s.until(lambda: "叫醒 Claude 失敗" not in self.board_text())
 
     def test_a_failed_start_shows_until_the_question_is_answered(self):
         with self.w.open() as w:
@@ -818,6 +851,8 @@ class Use(Steps):
         self.settle()
         self.assertEqual(self.started(100), 0)
         self.assertEqual(len(self.turns("需要原型走查")), 1)
+        (line,) = self.log("rouse")
+        self.assertIn("event: prototype\n", line)
 
     def test_a_preview_that_does_not_start_still_tells_the_owner(self):
         self.set(preview="failed")

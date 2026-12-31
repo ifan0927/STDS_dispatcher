@@ -44,11 +44,11 @@ NEW = 5
 REWORK = ("changes", "revise", "moved", "respec", "conflict")
 # Questions about work that is already on a pull request. The answer must say whether it has to change.
 DELIVERED = ("pr", "described", "checkpoint", "gate-ok")
-# Mails that also start the planner's Claude: something is stuck, or needs an answer that takes homework.
-# The owner's own turn at a review is not one of them.
+# Mails that also start the planner's Claude: something is stuck, needs an answer that takes homework, or a
+# checkpoint it can read before the owner. The final review is not one of them.
 WAKES = {
     "ask": "提問", "busy": "交件後還有工作沒結束", "unsafe": "工作目錄無法交還", "refused": "無法開始",
-    "offline": "連不到實作機", "fault": "步驟連續失敗",
+    "offline": "連不到實作機", "fault": "步驟連續失敗", "tests": "測試先審", "prototype": "原型走查",
 }  # fmt: skip
 # Names of the steps of one round, for people.
 STEPS = {
@@ -233,11 +233,12 @@ class Engine:
             await self.guard(f"assign #{n}", self.assignment, self.items[n])
         self.standstill()
         for m in self.mail:
+            event = m.pop("event")
             await self.fx("mail", **m)
-            if self.wakes(m["key"]):
+            if self.wakes(event):
                 item = self.items.get(m["n"]) or {}
-                text = mail.wake(m["key"], m["n"], m["subject"], item.get("batch"), item.get("pr"))
-                await self.fx("rouse", key=m["key"], n=m["n"], text=text)
+                text = mail.wake(event, m["n"], m["subject"], item.get("batch"), item.get("pr"))
+                await self.fx("rouse", key=event, n=m["n"], text=text)
         stats.use(self.p, self.items, self.f["agent"], self.now)
         self.p["last_tick"] = self.p["last_ok"] = self.now
         old = self.now - 60 * 86400
@@ -324,8 +325,9 @@ class Engine:
                      f"步驟：{name}", "原因：" + row["error"]],
                 )  # fmt: skip
 
-    def notice(self, key, n, subject, lines, legacy=False, steps=()):
+    def notice(self, key, n, subject, lines, legacy=False, steps=(), event=None):
         """Queue one mail per key. Assignment follows from the issue state. steps say what to do.
+        event is what Claude hears when that is not the key.
 
         legacy asks for a look at the old system first. Its findings appear in this mail only.
         """
@@ -334,11 +336,13 @@ class Engine:
             kind = key.partition("-")[0]
             if kind not in ("ask", "turn"):
                 self.hit(kind)
-            if self.wakes(key) and kind != "ask":
+            if event and self.wakes(event):
+                lines = [*lines, "Claude 會先初步看過再回報，僅供參考。你不用等，可以直接審。"]
+            elif self.wakes(key) and kind != "ask":
                 lines = [*lines, "Claude 會收到通知並追查，不用貼這則通知。"]
             self.mail.append(
                 {"key": key, "n": n, "title": (self.row(n) or {}).get("title"), "subject": subject, "lines": lines, "legacy": legacy,
-                 "steps": list(steps or mail.HELP.get(kind, ()))}
+                 "event": event or key, "steps": list(steps or mail.HELP.get(kind, ()))}
             )  # fmt: skip
 
     def recovered(self, key, what, since):
@@ -364,7 +368,10 @@ class Engine:
             return bool(self.p["offline"])
         if kind in ("fault", "refused"):
             return (f"launch #{n}" if kind == "refused" else rest.rpartition("-")[0]) in self.p["faults"]
-        return (self.items.get(n) or {}).get("need") == kind
+        item = self.items.get(n) or {}
+        if kind in ("tests", "prototype"):
+            return item.get("phase") == "gate" and rest == item["event"]["key"]
+        return item.get("need") == kind
 
     def decision(self, ticket, n, brief, title, lines, url, legacy=False, choice=False):
         subject = f"#{n} 需要你決定：" + brief.removeprefix(f"#{n} ")
@@ -378,6 +385,7 @@ class Engine:
         self.notice(
             f"turn-{n}-{key}", n, f"#{n} {mail.TURNS[kind]}：{title}",
             [f"PR：{mail.LINK}/pull/{item['pr']}"], steps=mail.turn(kind, item["pr"], preview),
+            event=None if kind == "review" else f"{kind}-{key}",
         )  # fmt: skip
 
     def asked(self, item):
