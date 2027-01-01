@@ -505,6 +505,25 @@ class Hub:
 
         return base64.b64decode(row["content"]).decode("utf-8", "replace")
 
+    def shared(self, n, batch):
+        """The owner's decisions on other issues of the batch, where they name this one."""
+        row = self.gh.issue(batch) if batch else None
+        try:
+            members = spec.batch(row["body"]) if row and spec.is_batch(row["body"]) else []
+        except ValueError:
+            members = []  # the broken batch is reported on its own
+        out = []
+        for k in members:
+            try:
+                notes = self.gh.comments(k) if k != n else []
+            except FileNotFoundError:
+                continue
+            for ticket in [m[1] for c in notes if (m := spec.QUESTION.match(c["body"]))]:
+                for d in spec.decisions(notes, ticket, OWNER, APP):
+                    if re.search(rf"#{n}(?![0-9])", d["text"]):
+                        out.append({"issue": k, "text": d["text"]})
+        return out
+
     def material(self, event, view):
         """The same read-only snapshot for both models. No earlier score or batch comment is included."""
         n = event["n"]
@@ -556,7 +575,13 @@ class Hub:
                 for k, v in event.items()
                 if k not in ("batch", "body", "report", "spec", "retry", "review_session")
             },
-            "approved": {"issue": n, "title": own["title"], "body": own["body"], "decisions": rulings},
+            "approved": {
+                "issue": n,
+                "title": own["title"],
+                "body": own["body"],
+                "decisions": rulings,
+                "batch_decisions": self.shared(n, event.get("batch")),
+            },
             "pr": {"title": pull["title"], "body": pull["body"]} if pull else None,
             "issues": issues,
             "files": files,

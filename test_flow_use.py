@@ -965,6 +965,58 @@ class Use(Steps):
         self.assertIn("已結束 1 批、2 張", show(s))
         self.assertIn("#99", show(s, True))
 
+    # A point settled on another issue of the batch
+
+    def settled_before(self, *said, **more):
+        """#99 raises a limit and its answer also speaks about #100, where the limit shows up again."""
+        scripted, seen = flowsim.SimEnv.score, []
+
+        async def score(env, vendor, prompt, schema):
+            approved = json.loads(prompt.partition("\nINPUT\n")[2]).get("approved", {})
+            if approved.get("issue") == 100:
+                seen.append([d["issue"] for d in approved.get("batch_decisions", [])])
+                if seen[-1]:
+                    return {"ok": flowsim.sheet(prompt, **more)}
+            return await scripted(env, vendor, prompt, schema)
+
+        self.issue(99)
+        self.issue(100, "Depends-on: #99 merged")
+        self.batch(99, 100)
+        for n in (99, 100):
+            self.both(n, scores=TWO, **(more if n == 100 else {}))
+        with patch.object(flowsim.SimEnv, "score", score):
+            self.go()
+            pr = self.deliver(99)
+            ticket, keys = self.ticket(99)
+            for author, text in said:
+                self.decide(99, ticket, release=keys, author=author, text=text)
+            self.approve(pr, 99)
+            self.deliver(100)
+            self.s.until(lambda: len(seen) == 2)
+            self.settle()
+        return seen[0], any("stds:question" in c for c in self.comments(100))
+
+    def test_a_point_settled_on_another_issue_is_not_asked_again(self):
+        self.assertEqual(self.settled_before((OWNER, "照現況，#100 不加逾時。")), ([99], False))
+
+    def test_a_decision_that_does_not_name_the_issue_is_not_carried_over(self):
+        self.assertEqual(self.settled_before((OWNER, "照現況，#1000 不加逾時。")), ([], True))
+
+    def test_only_the_owner_settles_a_point_for_another_issue(self):
+        said = ("someone", "#100 不加逾時。"), (OWNER, "照現況。")
+        self.assertEqual(self.settled_before(*said), ([], True))
+
+    def test_a_hard_rule_still_stops_when_a_point_was_settled(self):
+        permission = [{"kind": "permission", "evidence": "#100「驗收條件」"}]
+        said = (OWNER, "照現況，#100 不加逾時。")
+        self.assertEqual(self.settled_before(said, sensitive=permission), ([99], True))
+
+    def test_a_broken_batch_does_not_stop_the_scoring(self):
+        gh = Mock(issue=Mock(return_value={"body": "<!-- stds:batch v=2 count=2 -->\n1. #99"}))
+        self.assertEqual(hub.Hub.shared(Mock(gh=gh), 99, 900), [])
+        gh.issue.return_value = None
+        self.assertEqual(hub.Hub.shared(Mock(gh=gh), 99, 900), [])
+
 
 class Heartbeat(unittest.TestCase):
     def watch(self, **state):
