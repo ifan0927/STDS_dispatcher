@@ -161,6 +161,7 @@ for v in claude codex; do sudo -u stds-ctl python3 -c 'import socket,sys; s=sock
 - `redo` 用新的分支重做。原 PR 仍開著時會等你先關閉。
 - 決議採用後再貼不同的答案不會生效，要改變主意請用 Request changes。
 - 要改需求時，先更新工作單，再留決議。
+- 決議也適用於同批的其他單時，在內文寫出單號（例如 `#101 不加逾時`）。評那些單時會讀到這則決議，已決定的事不再算成差額。沒寫單號的不會帶過去。
 
 ### 預覽網址
 

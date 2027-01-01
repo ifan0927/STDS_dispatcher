@@ -163,6 +163,7 @@ The decision.
 - `redo` starts over on a new branch. If the original PR is still open, the flow waits until you close it.
 - Once a decision has been used, a different answer has no effect. Use Request changes if you change your mind.
 - To change requirements, update the issue first and then post the decision.
+- When a decision also settles something for other issues in the batch, name them in the text (for example `#101 gets no timeout`). Scoring those issues then reads this decision and no longer counts the settled point. Issues that are not named do not get it.
 
 ### Preview address
 
