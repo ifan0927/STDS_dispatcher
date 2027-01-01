@@ -1,4 +1,5 @@
-"""The nightly backup with stand-ins for the system commands: what it resumes and what it reports."""
+"""The nightly backup with stand-ins for the system commands: what it resumes and what it reports.
+Also the check that stops an upgrade of a running flow."""
 
 import os
 import subprocess
@@ -65,6 +66,35 @@ class Backup(unittest.TestCase):
         code, log = self.run_with(BACKUP_REMOTE="")
         self.assertNotEqual(code, 0)
         self.assertIn("檢查設定", log)
+
+
+class Install(unittest.TestCase):
+    def check(self, paused, active=True):
+        """Only the check itself. The rest of the script changes the host."""
+        script = SCRIPT.with_name("install.sh").read_text()
+        start = script.index("if systemctl is-active")
+        check = script[start : script.index("\nfi\n", start) + 4]
+        stubs = {
+            "systemctl": f"exit {0 if active else 3}",
+            # A long status arrives in pieces, after a reader that found its line may have left.
+            "flowctl": f"""trap '' PIPE
+echo '{{"paused": {paused},'
+sleep 0.2
+echo '"issues": []}}' || exit 120""",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            for name, body in stubs.items():
+                p = Path(d, name)
+                p.write_text(f"#!/bin/bash\n{body}\n")
+                p.chmod(0o755)
+            env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}"}
+            args = ["bash", "-c", f"set -euo pipefail\n{check}echo installing"]
+            return subprocess.run(args, env=env, capture_output=True, text=True).stdout
+
+    def test_only_a_running_flow_that_is_not_paused_stops_the_upgrade(self):
+        self.assertEqual(self.check("true"), "installing\n")
+        self.assertEqual(self.check("false"), "")
+        self.assertEqual(self.check("false", active=False), "installing\n")
 
 
 if __name__ == "__main__":
