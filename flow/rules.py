@@ -638,10 +638,11 @@ class Engine:
             if item["event"]["type"] != "gate-ok":
                 await self.settle(item, item["event"])
             # A report of exactly this version would mean that nothing was changed.
-            item["revised"] = [item["event"]["head"], item["event"]["body"]]
+            item.update(revised=[item["event"]["head"], item["event"]["body"]], accepted=None)
             self.queue(item, "revise", comment=d["id"], pr=item["pr"])
         elif why == "impact":
             item.update(phase="analysing", settle=item["event"], result=None, revised=None)
+            item["accepted"] = item["event"].get("head")
         elif why == "unreported":
             item["phase"] = back
             await self.begin(
@@ -831,6 +832,8 @@ class Engine:
         if ev["type"] in ("pr", "checkpoint") and item.get("revised") == [ev["head"], ev["body"]]:
             notify = True
             reasons.append("上次決議要修改 PR，但交回來的 PR 和說明都沒有變")
+        if notify and self.accepted(item, ev, r):
+            done, notify = "程式和上次照現況時相同，不再詢問", False
         answer = r["answer"] if ev["type"] == "ask" and not notify and r["total"] == 0 else None
         block, comment, ticket = False, None, ev["key"][:10]
         summary = next((s["summary"] for s in r["sheets"].values()), "")
@@ -896,6 +899,19 @@ class Engine:
             # Kept until it succeeded, so a failure here is repeated and nothing starts meanwhile.
             item["settle"] = ev
             await self.finish(item)
+
+    def accepted(self, item, ev, r):
+        """The owner already accepted exactly this commit, and nothing beyond the issue itself is at stake."""
+        return (
+            ev["type"] in ("pr", "checkpoint", "described")
+            and ev.get("head")
+            and item.get("accepted") == ev["head"]
+            and item.get("revised") != [ev["head"], ev["body"]]
+            and r["status"] == "scored"
+            and 3 not in r["axes"]
+            and not r["affected"]
+            and all(h.startswith(impact.NEEDS["change-acceptance"] + "：") for h in r["hard"])
+        )
 
     async def finish(self, item):
         if self.reverted(item, item["settle"]):

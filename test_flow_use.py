@@ -752,6 +752,85 @@ class Use(Steps):
                 self.finish()
                 self.setUp()
 
+    def again(self, pr, commit=False):
+        """The same session hands in the same PR again, with a new description and maybe a new commit."""
+        r = self.running(99)
+        if commit:
+            _, reviewer = self.commit(r, body="新的說明")
+        else:
+            with self.w.open() as w:
+                w["prs"][str(pr)]["body"] = "新的說明"
+                reviewer = [k for k in w["sessions"] if k.startswith("rev")][-1]
+        with self.s.agent() as a:
+            a.report(r["id"], "pr", pr=pr, findings=[], reviewer=reviewer)
+        self.stop(99)
+        self.green(pr)
+        self.settle(12)
+
+    OWN = {
+        "scores": TWO,
+        "needs": [{"kind": "change-acceptance", "evidence": "#99「驗收條件」補列舊測試"}],
+    }
+
+    def test_an_accepted_commit_is_not_asked_about_again(self):
+        for steps in (["edit", "accept"], ["accept", "edit"]):
+            with self.subTest(steps=steps):
+                pr, *question = self.delivered("pr")
+                self.script(99, claude=[self.OWN], codex=[self.OWN])
+                for step in steps:
+                    self.act(step, pr, *question)
+                    self.settle(3)
+                self.again(pr)
+                self.assertEqual(self.ticket(99)[0], question[0])
+                self.assertTrue(self.turns("需要最終審查與合併"))
+                self.assertTrue([c for c in self.comments(900) if "不再詢問" in c])
+                self.finish()
+                self.setUp()
+
+    def test_an_accepted_commit_is_asked_about_when_more_is_at_stake(self):
+        cases = {
+            "other issue": {"affected": [{"issue": 100, "sections": ["參考"], "reason": "x"}]},
+            "permission": {"sensitive": [{"kind": "permission", "evidence": "#99「驗收條件」"}]},
+            "new issue": {"needs": [{"kind": "add-issue", "evidence": "#99「驗收條件」"}]},
+            "unclear": {"unclear": True},
+            "three": {"scores": {"rework": 3}},
+            "new commit": {},
+        }
+        for name, more in cases.items():
+            with self.subTest(name):
+                pr, *question = self.delivered("pr")
+                answer = {**self.OWN, **more}
+                self.script(99, claude=[answer], codex=[answer])
+                self.act("edit", pr, *question)
+                self.act("accept", pr, *question)
+                self.again(pr, commit=name == "new commit")
+                self.assertNotEqual(self.ticket(99)[0], question[0])
+                self.assertFalse(self.turns())
+                self.finish()
+                self.setUp()
+
+    def test_revise_takes_back_an_earlier_accept(self):
+        pr, *question = self.delivered("pr")
+        other = {**self.OWN, "affected": [{"issue": 100, "sections": ["參考"], "reason": "x"}]}
+        self.script(99, claude=[other, self.OWN], codex=[other, self.OWN])
+        self.act("edit", pr, *question)
+        self.act("accept", pr, *question)
+        self.again(pr)
+        second, keys = self.ticket(99)
+        self.decide(99, second, result="revise", release=keys)
+        self.s.until(lambda: self.log("resume 99 Owner decided"))
+        with self.w.open() as w:
+            w["prs"][str(pr)]["body"] = "又改"
+        r = self.running(99)
+        with self.w.open() as w:
+            reviewer = [k for k in w["sessions"] if k.startswith("rev")][-1]
+        with self.s.agent() as a:
+            a.report(r["id"], "pr", pr=pr, findings=[], reviewer=reviewer)
+        self.stop(99)
+        self.settle(12)
+        self.assertNotIn(self.ticket(99)[0], (question[0], second))
+        self.assertFalse(self.turns())
+
     def test_revise_after_the_tests_were_approved_repeats_the_checkpoint(self):
         self.issue(99, level=HARD)
         self.batch(99)
